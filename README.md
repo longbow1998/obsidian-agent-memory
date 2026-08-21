@@ -1,4 +1,4 @@
-# Agent Memory MD
+# Obsidian Agent Memory
 
 Obsidian-native, human-governed Markdown memory for any compatible AI agent, powered by the official Obsidian CLI.
 
@@ -6,7 +6,7 @@ Obsidian-native, human-governed Markdown memory for any compatible AI agent, pow
 
 ## What it does
 
-Agent Memory MD gives compatible agents one shared, human-readable memory folder inside an Obsidian Vault.
+Obsidian Agent Memory gives compatible agents one shared, human-readable memory folder inside an Obsidian Vault.
 
 - **Obsidian-native** — official Search, Properties, Bases, File Recovery, and UI.
 - **Runtime-neutral** — no per-runtime directories, hooks, or adapters.
@@ -50,8 +50,8 @@ The adapter does not crawl the Vault, parse YAML, maintain an index, create lock
 ## Install
 
 ```bash
-git clone https://github.com/longbow1998/agent-memory-md.git
-cd agent-memory-md
+git clone https://github.com/longbow1998/obsidian-agent-memory.git
+cd obsidian-agent-memory
 
 mkdir -p "$HOME/.agents/skills" "$HOME/.local/bin"
 ln -s "$PWD/skill/agent-memory" "$HOME/.agents/skills/agent-memory"
