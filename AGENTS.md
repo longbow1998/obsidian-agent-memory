@@ -1,8 +1,10 @@
 # Repository instructions
 
-- Keep this repository generic and safe to publish. Never add real Vault content, credentials, transcripts, absolute personal paths, or generated local state.
+- Keep the product runtime-neutral. Do not add product-specific adapters, directories, hooks, or documentation examples.
+- Keep this repository safe to publish. Never add real Vault content, credentials, transcripts, absolute personal paths, or generated local state.
 - Treat `skill/agent-memory/` as the installable package. Keep repository-only docs, tests, CI, and contributor tooling outside it.
-- Use Python 3.10+ standard library only for the core CLI.
-- Preserve dry-run-by-default writes, explicit approval semantics, path containment, symlink rejection, revision/CAS checks, bounded retrieval, and Markdown as the source of truth.
-- Do not add MCP, vector databases, background services, hooks, telemetry, automatic transcript capture, or silent persistence without an explicit project decision.
-- Add or update synthetic tests for every behavior change. Run the full verification commands from README before claiming completion.
+- Require Obsidian Desktop and the official Obsidian CLI. Never add a direct-filesystem or headless fallback.
+- Delegate Vault discovery, search, Properties, Bases, reads, creation, and atomic updates to official Obsidian CLI/API capabilities.
+- Do not reintroduce custom Vault crawling, YAML parsing, lock directories, atomic filesystem writers, in-file revisions, duplicate History, reconciliation, MCP, databases, daemons, telemetry, or silent persistence.
+- Retain only thin policy concerns: allowlisted folder paths, project routing, bounded data output, approval/dry-run, expected-hash checks inside `Vault.process()`, and conservative secret handling.
+- Add or update synthetic unit tests and the gated real-Obsidian integration test for every behavior change. Run the README verification commands before claiming completion.

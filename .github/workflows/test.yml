@@ -22,7 +22,11 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Compile
-        run: python -m py_compile skill/agent-memory/scripts/agent_memory.py tests/test_agent_memory.py
+        run: >-
+          python -m py_compile
+          skill/agent-memory/scripts/agent_memory.py
+          tests/test_agent_memory.py
+          tests/test_obsidian_integration.py
       - name: Unit tests
         run: python -m unittest discover -s tests -v
       - name: Validate Skill
