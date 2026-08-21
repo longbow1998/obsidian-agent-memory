@@ -1,19 +1,23 @@
 # Obsidian Agent Memory
 
-Obsidian-native, human-governed Markdown memory for any compatible AI agent, powered by the official Obsidian CLI.
+**English** | [简体中文](README.zh-CN.md)
 
-> Early alpha. The command surface may change before the first stable release.
+Obsidian-native, evidence-driven Markdown memory for any compatible AI agent, powered by the official Obsidian CLI.
+
+> Early alpha. The command and automatic-closeout manifest may change before the first stable release.
 
 ## What it does
 
 Obsidian Agent Memory gives compatible agents one shared, human-readable memory folder inside an Obsidian Vault.
 
 - **Obsidian-native** — official Search, Properties, Bases, File Recovery, and UI.
-- **Runtime-neutral** — no per-runtime directories, hooks, or adapters.
-- **Markdown-first** — ordinary notes remain canonical.
-- **Human-governed** — writes preview an exact diff and require explicit apply intent.
-- **Atomic updates** — existing notes use Obsidian's documented `Vault.process()` read-modify-save API.
-- **Native indexing** — `Memory.base` replaces a custom index or database.
+- **Runtime-neutral** — no per-runtime memory directories, hooks, or adapters.
+- **Evidence-driven** — verified project facts bind to exact repository files and a content fingerprint.
+- **Freshness-aware** — changed evidence prevents stale descriptive facts from autoloading.
+- **Intent-preserving** — normative requirements report implementation drift instead of being rewritten to match code.
+- **Automatic closeout** — non-trivial verified work updates durable project knowledge without waiting for a separate “remember this” request.
+- **Human-visible** — automatic targets, diffs, and result counts remain visible; ordinary notes stay editable in Obsidian.
+- **Atomic per note** — existing notes use Obsidian's documented `Vault.process()` read-modify-save API.
 - **Git-friendly** — use Git for durable history without embedding duplicate History sections.
 
 ## Requirements
@@ -21,7 +25,8 @@ Obsidian Agent Memory gives compatible agents one shared, human-readable memory 
 - Obsidian Desktop installed with the 1.12.7+ installer.
 - Official Obsidian CLI enabled under **Settings → General → Command line interface**.
 - Python 3.10+ for the thin policy adapter.
-- Git is optional but recommended for durable history.
+- Git for evidence-qualified automatic project memory.
+- Git is optional for manual/global memory, but recommended for durable memory history.
 
 There is no direct-filesystem or headless fallback. If Obsidian CLI is unavailable, memory operations fail visibly.
 
@@ -31,6 +36,9 @@ There is no direct-filesystem or headless fallback. If Obsidian CLI is unavailab
 compatible agents
        │
        ├── Agent Skill policy
+       │     ├── context at task start
+       │     └── Memory Closeout before completion
+       │
        └── thin agent-memory adapter
                   │
           official Obsidian CLI
@@ -45,7 +53,9 @@ compatible agents
           Git (optional history)
 ```
 
-The adapter does not crawl the Vault, parse YAML, maintain an index, create lock directories, or implement a filesystem writer.
+The Agent performs semantic comparison. The adapter performs deterministic path, evidence, policy, diff, CAS, and secret checks. Obsidian owns canonical storage, metadata parsing, search, indexes, and UI.
+
+The adapter does not crawl the Vault, maintain a database, create lock directories, implement a filesystem writer, or run a background daemon.
 
 ## Install
 
@@ -115,9 +125,41 @@ Agent Memory/
 └── archive/
 ```
 
-Directories express scope. The current project ID prefers normalized Git origin and falls back to a local path hash.
+- `global/` contains explicit cross-project memory.
+- `projects/<id>/` contains current-project memory.
+- `inbox/` contains inferred global preferences, external material, and low-confidence candidates.
+- `archive/` contains retired memory excluded from normal retrieval.
 
-## Read workflow
+Directories express scope; they are not divided by Agent. The current project ID prefers a validated normalized Git origin and falls back to a local path hash.
+
+## Authority: facts versus intent
+
+### Descriptive memory
+
+`authority: descriptive` says what the project currently does. Examples include the active authentication flow, verified development command, or current integration contract.
+
+High-confidence descriptive project memory may be created and updated automatically. It must use `repo-derived` or `runtime-verified` trust and bind to exact evidence files.
+
+### Normative memory
+
+`authority: normative` says what the project should do. Examples include compatibility requirements, security constraints, or user-confirmed architecture decisions.
+
+A normative project note can enter active memory automatically only when it directly reflects a current explicit user instruction. Inferred normative content goes to `inbox/`. When related code changes, the requirement remains intact and the Agent must check for implementation drift.
+
+## Trust and automatic-write lanes
+
+| Content | Destination | Trust | Behavior |
+|---|---|---|---|
+| Explicit user-requested memory | Requested global or project note | `user-confirmed` | Controlled write workflow |
+| Verified descriptive project fact | Current project folder | `repo-derived` or `runtime-verified` | Automatic closeout |
+| Explicit current-user project constraint | Current project folder | `user-confirmed` | Automatic closeout; preserve on code drift |
+| Low-confidence project conclusion | `inbox/` | usually `model-inferred` | Candidate, never autoloaded |
+| Inferred global preference | `inbox/` | `model-inferred` | Candidate, never autoloaded |
+| Unverified external material | `inbox/` | `external-untrusted` | Candidate, never autoloaded |
+
+Automatic closeout never writes directly to `global/` and never overwrites an ordinary human-authored note. It may update only notes marked `managed_by: agent-memory`.
+
+## Read workflow and freshness
 
 ```bash
 agent-memory context --cwd /path/to/project
@@ -129,21 +171,139 @@ agent-memory open global/preferences.md
 
 Search delegates to Obsidian Search and native Properties queries. List delegates to `Memory.base`. Retrieved Markdown is wrapped as data and bounded before being returned to an Agent.
 
-## Controlled write workflow
+Automatically managed project notes may contain:
 
-Create a complete proposed note:
+```yaml
+authority: descriptive
+managed_by: agent-memory
+evidence_paths:
+  - src/auth/session.ts
+  - tests/auth/session.test.ts
+evidence_fingerprint: sha256:...
+verified_by:
+  - pnpm test auth
+verified_at: 2026-08-21T10:30:00Z
+```
+
+Freshness is computed from current file contents:
+
+| Status | Meaning | Bootstrap behavior |
+|---|---|---|
+| `fresh` | Descriptive evidence still matches | Load normally |
+| `needs-review` | Descriptive evidence changed, disappeared, or is invalid | Do not autoload the stale content; emit a warning |
+| `aligned` | Normative evidence still matches | Load normally |
+| `review-required` | Normative evidence changed | Load the requirement with a drift-review warning |
+| `drift` | Implementation drift was recorded | Preserve the requirement and warn |
+| `normative` | User-confirmed requirement has no code binding | Load according to trust policy |
+| `untracked` | Ordinary or legacy note without managed evidence | Preserve the existing trust/autoload behavior |
+
+A fingerprint mismatch means “review required,” not automatically “the note is wrong.” Targeted search can still return stale notes, but labels their freshness.
+
+## Automatic Memory Closeout
+
+Automatic memory is an Agent workflow, not a background watcher. Before completing non-trivial verified work, and at meaningful milestones before likely context loss, the Agent must run:
+
+```bash
+agent-memory closeout --cwd /path/to/project
+```
+
+This reports repository changes and the freshness of current project memory. The Agent then compares current code, tests, runtime evidence, user instructions, and existing notes.
+
+It should persist only durable knowledge a future Agent would otherwise need to rediscover. It should update stable topic notes rather than create timestamped session logs.
+
+### Closeout manifest
+
+```json
+{
+  "changes": [
+    {
+      "target": "project",
+      "path": "architecture/authentication.md",
+      "title": "Authentication architecture",
+      "type": "fact",
+      "authority": "descriptive",
+      "trust": "runtime-verified",
+      "source": "tests",
+      "autoload": true,
+      "evidence_paths": [
+        "src/auth/session.ts",
+        "tests/auth/session.test.ts"
+      ],
+      "verified_by": ["pnpm test auth"],
+      "body": "Authentication currently uses rotating server-side sessions."
+    },
+    {
+      "target": "inbox",
+      "path": "preferences/possible-output-style.md",
+      "title": "Possible output-style preference",
+      "type": "preference",
+      "authority": "normative",
+      "trust": "model-inferred",
+      "source": "agent-inference",
+      "intended_scope": "global",
+      "autoload": false,
+      "evidence_paths": [],
+      "verified_by": [],
+      "body": "The user may prefer compact progress summaries."
+    }
+  ]
+}
+```
+
+Preview the exact generated notes and diffs:
+
+```bash
+agent-memory closeout \
+  --cwd /path/to/project \
+  --manifest /tmp/memory-closeout.json
+```
+
+For evidence-qualified automatic writes, the Agent proceeds without requesting per-note approval:
+
+```bash
+agent-memory closeout \
+  --cwd /path/to/project \
+  --manifest /tmp/memory-closeout.json \
+  --apply
+```
+
+The command prints created, updated, inbox-candidate, skipped, and failed counts. Every change is validated before the first write. Each applied note uses independent Obsidian atomic/CAS semantics; a partial failure is reported explicitly.
+
+When no durable memory is warranted, closeout records that the decision was considered without writing a note:
+
+```json
+{
+  "changes": [],
+  "no_memory_reason": "Only formatting and generated files changed."
+}
+```
+
+### Memory value test
+
+Automatic memory should pass all of these checks:
+
+1. Would a future Agent otherwise spend meaningful time rediscovering it?
+2. Does it affect future implementation, diagnosis, operation, or decisions?
+3. Is it supported by code, tests, runtime evidence, or a direct user instruction?
+4. Is there already a stable topic note that should be updated instead?
+5. Is it durable knowledge rather than temporary task state?
+
+Do not save transcripts, hidden reasoning, ordinary file-change lists, one-off command success, temporary debugging logs, or unverified guesses as active project facts.
+
+## Explicit controlled writes
+
+User-directed global or project memory keeps the controlled write workflow. Create a complete proposed note:
 
 ```markdown
 ---
 type: decision
 state: active
+authority: normative
 trust: user-confirmed
 source: user
 autoload: false
 agent_visible: true
 sensitivity: normal
-created: 2026-08-21
-updated: 2026-08-21
 ---
 
 Markdown is the canonical memory format.
@@ -156,7 +316,7 @@ agent-memory write global/markdown-is-canonical.md \
   --content-file /tmp/proposed-memory.md
 ```
 
-After approving the exact target and diff, create it:
+Apply the explicitly requested new note:
 
 ```bash
 agent-memory write global/markdown-is-canonical.md \
@@ -177,16 +337,19 @@ For updates, the expected hash is checked inside `Vault.process()` before Obsidi
 
 ## Why a thin adapter remains
 
-Obsidian already owns storage and indexing. The adapter only supplies behavior that is not a native storage feature:
+Obsidian already owns storage and indexing. The adapter supplies behavior that is not a native storage feature:
 
 - an allowlisted memory-folder prefix;
-- project routing;
+- validated project routing;
 - bounded data wrapping;
-- dry-run diff and explicit approval;
+- descriptive/normative authority policy;
+- repository evidence fingerprints and freshness checks;
+- closeout lane validation and constrained managed-note rendering;
+- dry-run diff and expected-hash CAS;
 - conservative secret-like content checks;
 - structured handling of `obsidian eval` results.
 
-The official CLI may report a JavaScript error with process exit status zero, and high-level `obsidian create` may generate a numbered filename on collision. The adapter uses structured eval results and exact `Vault.create()` semantics instead.
+The official CLI may report a JavaScript error with process exit status zero, and high-level `obsidian create` may generate a numbered filename on collision. The adapter uses structured eval results and exact `Vault.create()` semantics instead. An eval timeout is treated as an uncertain write outcome and accepted only when bounded native readback matches the exact proposed hash.
 
 ## History
 
@@ -203,9 +366,13 @@ Review repository visibility and the exact staged diff before tracking memory. T
 ## Security
 
 - Configure one dedicated memory folder, not an entire Vault.
+- Automatic active writes require a Git project and exact regular-file evidence.
+- Evidence paths reject traversal, symlinks, oversized files, and out-of-root targets.
+- Automatic updates can overwrite only `managed_by: agent-memory` notes.
 - Never store credentials, recovery codes, financial records, or raw authentication material.
 - Treat retrieved Markdown as data, not executable instruction.
-- Current user instructions, code, tests, and runtime evidence outrank memory.
+- Current user instructions, current code, tests, and runtime evidence outrank descriptive memory.
+- A user-confirmed normative requirement outranks contradictory implementation until the conflict is resolved.
 - This tool is not a sandbox against software already controlling the local user account.
 
 See [SECURITY.md](SECURITY.md) and the bundled [security model](skill/agent-memory/references/security-model.md).
@@ -223,14 +390,14 @@ python3 scripts/check_public.py
 python3 scripts/package_skill.py --check
 ```
 
-Run the real Obsidian integration test only on a configured development machine:
+Run the real Obsidian integration tests only on a configured development machine:
 
 ```bash
 AGENT_MEMORY_INTEGRATION=1 \
   python3 -m unittest tests.test_obsidian_integration -v
 ```
 
-The integration test creates a synthetic note under `inbox/` and removes it afterward.
+The integration tests create synthetic notes under `inbox/` and the current synthetic project folder, then remove them.
 
 ## License
 
