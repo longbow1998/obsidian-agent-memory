@@ -1,0 +1,33 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Compile
+        run: python -m py_compile skill/agent-memory/scripts/agent_memory.py tests/test_agent_memory.py
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Validate Skill
+        run: python scripts/validate_skill.py skill/agent-memory
+      - name: Check public tree
+        run: python scripts/check_public.py
+      - name: Package check
+        run: python scripts/package_skill.py --check
