@@ -24,6 +24,7 @@ Use progressive retrieval:
 agent-memory status --cwd "<project>"
 agent-memory search "<query>" --scope <all|global|project> --cwd "<project>"
 agent-memory list --scope <all|global|project> --cwd "<project>"
+agent-memory migrate --scope <project|all>
 agent-memory read <memory-root-relative-note.md>
 agent-memory open <memory-root-relative-note.md>
 ```
@@ -70,7 +71,23 @@ Trust Properties:
 
 Directories express scope; do not create per-Agent directories. The adapter derives the current project folder from a validated Git origin, with a local path hash fallback.
 
-Use ordinary Markdown and standard Obsidian Properties. Read [references/memory-format.md](references/memory-format.md) before changing note conventions, evidence fields, or Base views.
+Use ordinary Markdown and standard Obsidian Properties. Automatically managed notes use `schema_version: 1`; ordinary human notes remain schema-free. Read [references/memory-format.md](references/memory-format.md) before changing note conventions, evidence fields, migration, or Base views.
+
+## Migrate legacy managed notes
+
+Closeout audit reports v0.3 managed notes as schema migration required. Preview migration without touching ordinary notes:
+
+```bash
+agent-memory migrate --scope all
+```
+
+After reviewing targets, apply through Obsidian's expected-hash whole-note writer:
+
+```bash
+agent-memory migrate --scope all --apply
+```
+
+Use `--scope project` for the current project only. Migration inserts `schema_version: 1` after the frontmatter opener and preserves every other byte. Never migrate future, malformed, protected, contaminated, or non-managed notes by hand.
 
 ## Perform Memory Closeout automatically
 
@@ -91,7 +108,7 @@ Automatic lanes:
 3. Low-confidence conclusions, inferred global preferences, and external material go to `inbox/` with `autoload: false`.
 4. Automatic closeout never writes directly to `global/` and never overwrites a note without `managed_by: agent-memory`.
 
-Prepare a JSON manifest as documented in [references/memory-format.md](references/memory-format.md), then preview:
+Prepare a schema-1 JSON manifest as documented in [references/memory-format.md](references/memory-format.md), then preview:
 
 ```bash
 agent-memory closeout \
@@ -111,6 +128,17 @@ agent-memory closeout \
 Report the visible closeout summary. If nothing is durable, provide an explicit `no_memory_reason` manifest instead of inventing content.
 
 Do not save transcripts, hidden reasoning, ordinary file lists, temporary debugging state, one-off command success, or facts recoverable through a trivial lookup.
+
+## Use the machine protocol
+
+Every command supports `--json` after the subcommand. Use it for runtime integration rather than parsing human text:
+
+```bash
+agent-memory status --cwd "<project>" --json
+agent-memory closeout --cwd "<project>" --json
+```
+
+Protocol v1 always returns one envelope with `ok`, `code`, `command`, `data`, and `warnings`. Failures add `message` and `recoverable`. Preserve exit status handling: zero is success, one is a valid negative result such as `NO_MATCHES`, and two is a usage, policy, configuration, or operation failure.
 
 ## Honor explicit user writes
 
@@ -162,4 +190,4 @@ Use `agent_visible: false` to exclude ordinary human-only notes from automatic r
 
 Do not recreate in-file revision or History sections. Do not initialize, stage, commit, or push memory automatically.
 
-Read [references/security-model.md](references/security-model.md) before changing automatic-write, path, trust, authority, freshness, or redaction behavior. Read [references/agent-integration.md](references/agent-integration.md) when wiring a compatible runtime.
+Read [references/security-model.md](references/security-model.md) before changing automatic-write, path, trust, authority, schema, migration, machine-protocol, freshness, or redaction behavior. Read [references/agent-integration.md](references/agent-integration.md) when wiring a compatible runtime.

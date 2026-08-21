@@ -93,6 +93,7 @@ Trust values:
 Memory Closeout emits a constrained canonical form and adds:
 
 ```yaml
+schema_version: 1
 managed_by: agent-memory
 evidence_paths:
   - src/auth/session.ts
@@ -104,6 +105,15 @@ verified_at: 2026-08-21T10:30:00Z
 ```
 
 Only these notes may be updated automatically. Closeout rejects an existing target without `managed_by: agent-memory`.
+
+Managed schema rules:
+
+- Missing `schema_version` on an exact managed note means legacy schema 0.
+- `schema_version: 1` is current.
+- Malformed or future versions fail closed.
+- Ordinary notes have no required schema and are never adopted automatically.
+
+Preview and apply the constrained v0-to-v1 migration with `agent-memory migrate`. It inserts one fixed schema line after the existing frontmatter opener, preserves every other byte, and uses expected-hash `Vault.process()` semantics. It is not a general YAML migration engine.
 
 Evidence rules:
 
@@ -142,6 +152,7 @@ A manifest is a JSON object containing a `changes` array:
 
 ```json
 {
+  "schema_version": 1,
   "changes": [
     {
       "target": "project",
@@ -221,12 +232,13 @@ If closeout finds no durable knowledge, use:
 
 ```json
 {
+  "schema_version": 1,
   "changes": [],
   "no_memory_reason": "Only formatting and generated files changed."
 }
 ```
 
-An empty manifest without a reason is invalid. The reason is reported but is not stored as a memory note.
+An empty manifest without a reason is invalid. The reason is reported but is not stored as a memory note. During the v0.4 transition, a missing manifest version is accepted as legacy schema 0 with a warning; all current examples and generated notes use schema 1. Future manifest versions are rejected.
 
 ## Closeout workflow
 
@@ -256,6 +268,12 @@ agent-memory closeout \
 All manifest entries are validated before the first write. Duplicate targets fail before mutation. Each note then uses independent `Vault.create()` or `Vault.process()` CAS semantics. If a later note fails, the command reports the already applied counts and the failed target.
 
 Running the same unchanged closeout again preserves timestamps and reports the note as skipped rather than rewriting it.
+
+## Machine-readable protocol
+
+Every `agent-memory` subcommand supports `--json`. Protocol v1 emits one envelope containing `protocol_version`, `ok`, a stable `code`, `command`, structured `data`, and `warnings`. Failure envelopes add `message` and `recoverable`; they never mix human output into stdout.
+
+Runtime integrations should consume the envelope and preserve exit-status semantics instead of parsing human text.
 
 ## Retrieval
 
@@ -290,4 +308,4 @@ The adapter never initializes, stages, commits, or pushes the memory folder auto
 
 ## Bases
 
-`Memory.base` indexes active notes under `global/` and `projects/`, with an additional Autoload view. It displays authority, trust, management, and verification fields. Customize views in Obsidian rather than generating a second index database.
+`Memory.base` indexes active notes under `global/` and `projects/`, with an additional Autoload view. It displays schema, authority, trust, management, and verification fields. Customize views in Obsidian rather than generating a second index database.

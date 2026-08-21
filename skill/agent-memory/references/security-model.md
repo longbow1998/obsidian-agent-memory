@@ -8,6 +8,12 @@ Configuration names one Vault and one Vault-relative memory folder. Automatic re
 
 This is a policy boundary, not a sandbox against an Agent or program already able to execute arbitrary commands as the local user.
 
+## Schema and protocol boundary
+
+Only notes with `managed_by: agent-memory` participate in the managed schema. Missing schema on such a note means legacy version 0; version 1 is current. Ordinary notes remain schema-free. Migration lists only the selected allowlisted Obsidian folder, preserves every byte except one fixed schema line, and applies with expected-hash CAS. Malformed and future schemas fail closed.
+
+Every subcommand's `--json` mode emits one protocol-v1 object. Expected failures use stable codes and structured data without human text or tracebacks. Schema version does not grant trust or visibility; all existing authority, freshness, sensitivity, and lane checks still apply.
+
 ## Automatic-write boundary
 
 Automatic closeout is allowed only within two lanes:
@@ -60,7 +66,7 @@ Proposed note content is copied to a mode-0600 temporary payload outside the Vau
 
 The adapter rejects absolute Vault paths, `..`, hidden path components, backslashes, and non-Markdown write targets before invoking Obsidian.
 
-Automatic notes use a constrained renderer with fixed keys and JSON-compatible YAML values. It is not a general YAML parser. Obsidian Metadata Cache remains the canonical Property reader.
+Automatic notes use managed schema 1 and a constrained renderer with fixed keys and JSON-compatible YAML values. It is not a general YAML parser. Obsidian Metadata Cache remains the canonical Property reader.
 
 ## Prompt injection
 

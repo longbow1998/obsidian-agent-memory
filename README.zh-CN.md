@@ -4,7 +4,7 @@
 
 由官方 Obsidian CLI 驱动、适用于任意兼容 AI Agent 的 Obsidian 原生、证据驱动 Markdown 记忆系统。
 
-> 早期 Alpha 版本。首个稳定版本发布前，命令和自动收尾清单格式可能发生变化。
+> Alpha Preview。核心工作流已经实现，但在进入 Beta 前，仍需继续强化 Schema、兼容性、真实质量和故障恢复证据。
 
 ## 它能做什么
 
@@ -13,6 +13,9 @@ Obsidian Agent Memory 让兼容 Agent 在一个 Obsidian Vault 中共享同一�
 - **Obsidian 原生**——使用官方 Search、Properties、Bases、File Recovery 和 UI。
 - **运行时中立**——不按运行时创建记忆目录、Hook 或适配器。
 - **证据驱动**——经过验证的项目事实绑定到明确的仓库文件及其内容指纹。
+- **格式版本化**——托管笔记和 Closeout Manifest 使用 Schema 1，并可安全地预览、迁移 v0.3 笔记。
+- **机器可读**——每个命令都支持统一的协议 v1 `--json` 信封和稳定错误代码。
+- **可评估**——场景语料库可衡量捕获、路由、权威、无需记忆决策和不安全活动写入。
 - **感知新鲜度**——证据发生变化后，阻止陈旧的描述性事实自动加载。
 - **保留意图**——规范性要求在代码偏离时报告漂移，而不是被自动改写成与代码一致。
 - **自动记忆收尾**——完成非琐碎且经过验证的工作后，无需等待用户另行要求“记住”，即可更新长期项目知识。
@@ -113,6 +116,31 @@ agent-memory doctor --cwd /path/to/project
 
 初始化会创建缺失的目录、`Home.md` 和 `Memory.base`，但不会覆盖已有文件。
 
+## Schema 迁移
+
+自动托管笔记使用：
+
+```yaml
+schema_version: 1
+managed_by: agent-memory
+```
+
+普通人类笔记不需要 Schema，也不会被系统自动接管。v0.3 创建的笔记有管理标记但没有 Schema 版本；v0.4 将它们视为托管 Schema 0。
+
+预览所有符合条件的迁移：
+
+```bash
+agent-memory migrate --scope all
+```
+
+检查目标后应用：
+
+```bash
+agent-memory migrate --scope all --apply
+```
+
+使用 `--scope project` 可以只处理当前项目。迁移命令通过 Obsidian 获取白名单目录中的 Markdown，只选择托管笔记，插入一行固定 Schema，并通过 expected-hash `Vault.process()` 逐条应用。它保留其他所有字节、跳过 Schema 1、拒绝未来或无效 Schema，且不会修改 Git 状态。
+
 ## 目录模型
 
 ```text
@@ -174,6 +202,7 @@ agent-memory open global/preferences.md
 自动维护的项目笔记可以包含：
 
 ```yaml
+schema_version: 1
 authority: descriptive
 managed_by: agent-memory
 evidence_paths:
@@ -215,6 +244,7 @@ agent-memory closeout --cwd /path/to/project
 
 ```json
 {
+  "schema_version": 1,
   "changes": [
     {
       "target": "project",
@@ -273,6 +303,7 @@ agent-memory closeout \
 
 ```json
 {
+  "schema_version": 1,
   "changes": [],
   "no_memory_reason": "Only formatting and generated files changed."
 }
@@ -335,6 +366,53 @@ agent-memory write global/markdown-is-canonical.md \
 
 更新时，系统会在 `Vault.process()` 内部校验预期哈希，然后才让 Obsidian 替换笔记。应用后会重新读取并验证写入结果。
 
+## 机器可读协议
+
+每个命令都可以在子命令后使用 `--json`：
+
+```bash
+agent-memory status --cwd /path/to/project --json
+agent-memory closeout --cwd /path/to/project --json
+agent-memory migrate --scope all --json
+```
+
+成功时只输出一个对象：
+
+```json
+{
+  "protocol_version": 1,
+  "ok": true,
+  "code": "STATUS_OK",
+  "command": "status",
+  "data": {},
+  "warnings": []
+}
+```
+
+预期失败也使用相同信封，并提供稳定代码、消息、可恢复标记和结构化数据，不混入人类文本。初始代码包括 `USAGE_ERROR`、`CONFIG_INVALID`、`OBSIDIAN_UNAVAILABLE`、`OBSIDIAN_ERROR`、`PATH_INVALID`、`SECRET_DETECTED`、`NOT_FOUND`、`STALE_WRITE`、`WRITE_REJECTED`、`WRITE_OUTCOME_UNVERIFIED`、`MANIFEST_INVALID`、`POLICY_REJECTED`、`UNSUPPORTED_SCHEMA` 和 `MIGRATION_FAILED`。
+
+退出状态仍有意义：成功为 0，`NO_MATCHES` 等有效否定查询为 1，用法、策略、配置或操作失败为 2。
+
+## 自动记忆质量评估
+
+仓库包含一个版本化的九场景语料库，覆盖已验证项目事实、明确约束、推断全局偏好、外部声明、纯格式任务、临时调试、陈旧描述性证据、规范性漂移和重复踩坑。
+
+验证语料库：
+
+```bash
+python3 scripts/evaluate_memory.py --check
+```
+
+对兼容 Agent 生成的预测进行评分：
+
+```bash
+python3 scripts/evaluate_memory.py \
+  --predictions /path/to/predictions.json \
+  --json
+```
+
+报告包含准确率、捕获召回率、活动记忆精确率、路由准确率、权威准确率、无需记忆准确率和不安全活动写入数量。没有分母的指标返回 `null`，不会伪装成满分。合成夹具只用于验证评分器，不能代表真实模型表现。持续 dogfood 和外部用户结果仍然是进入 Beta 的必要条件。
+
 ## 为什么仍然需要薄适配器
 
 Obsidian 已经负责存储和索引。适配器只提供原生存储功能之外的行为：
@@ -343,7 +421,9 @@ Obsidian 已经负责存储和索引。适配器只提供原生存储功能之�
 - 经过验证的项目路由；
 - 有长度限制的数据包装；
 - 描述性/规范性权威策略；
+- 托管笔记和 Manifest Schema 兼容；
 - 仓库证据指纹和新鲜度检查；
+- 协议 v1 JSON 信封和稳定操作代码；
 - 收尾通道验证和受限托管笔记渲染；
 - dry-run diff 和 expected-hash CAS；
 - 保守的秘密内容检查；
@@ -383,8 +463,11 @@ git diff -- Agent\ Memory
 python3 -m py_compile \
   skill/agent-memory/scripts/agent_memory.py \
   tests/test_agent_memory.py \
-  tests/test_obsidian_integration.py
+  tests/test_evaluate_memory.py \
+  tests/test_obsidian_integration.py \
+  scripts/evaluate_memory.py
 python3 -m unittest discover -s tests -v
+python3 scripts/evaluate_memory.py --check
 python3 scripts/validate_skill.py skill/agent-memory
 python3 scripts/check_public.py
 python3 scripts/package_skill.py --check
@@ -397,7 +480,7 @@ AGENT_MEMORY_INTEGRATION=1 \
   python3 -m unittest tests.test_obsidian_integration -v
 ```
 
-集成测试会在 `inbox/` 和当前合成项目目录中创建临时笔记，并在结束后删除。
+集成测试会在 `inbox/` 和隔离项目目录中创建临时笔记，验证原生 Schema 迁移和 Schema 1 Closeout，然后删除这些内容。
 
 ## 许可证
 
