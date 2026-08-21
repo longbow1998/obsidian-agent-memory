@@ -32,6 +32,8 @@ class FakeObsidian:
         self.opened: list[str] = []
         self.init_result: dict[str, object] = {"ok": True, "created": [], "skipped": []}
         self.write_result: dict[str, object] | None = None
+        self.write_results_by_path: dict[str, dict[str, object]] = {}
+        self.timeout_after_write_paths: set[str] = set()
         self.memory_kind = "folder"
         self.base_kind = "file"
 
@@ -73,6 +75,8 @@ class FakeObsidian:
     def apply_write(self, path: str, content_path: Path, expected_hash: str | None) -> dict[str, object]:
         proposed = content_path.read_text(encoding="utf-8")
         self.calls.append(("apply_write", path, expected_hash))
+        if path in self.write_results_by_path:
+            return self.write_results_by_path[path]
         if self.write_result is not None:
             return self.write_result
         current = self.get_note(path)
@@ -81,12 +85,29 @@ class FakeObsidian:
                 return {"ok": False, "code": "EXPECTED_HASH_REQUIRED", "current_hash": current.file_hash}
             if expected_hash != current.file_hash:
                 return {"ok": False, "code": "STALE_WRITE", "current_hash": current.file_hash}
-            self.notes[path] = agent_memory.NoteSnapshot(path, True, proposed, current.properties)
-            return {"ok": True, "created": False, "hash": agent_memory.hash_text(proposed)}
-        if expected_hash is not None:
+        elif expected_hash is not None:
             return {"ok": False, "code": "NOT_FOUND"}
-        self.notes[path] = agent_memory.NoteSnapshot(path, True, proposed, {})
-        return {"ok": True, "created": True, "hash": agent_memory.hash_text(proposed)}
+        properties = current.properties if current.exists else {}
+        if proposed.startswith("---\n"):
+            parsed: dict[str, object] = {}
+            for line in proposed.split("---\n", 2)[1].splitlines():
+                key, separator, value = line.partition(":")
+                if not separator:
+                    continue
+                try:
+                    parsed[key] = json.loads(value.strip())
+                except json.JSONDecodeError:
+                    pass
+            if parsed:
+                properties = parsed
+        self.notes[path] = agent_memory.NoteSnapshot(path, True, proposed, properties)
+        if path in self.timeout_after_write_paths:
+            raise agent_memory.AgentMemoryError("Obsidian CLI timed out while running eval")
+        return {
+            "ok": True,
+            "created": not current.exists,
+            "hash": agent_memory.hash_text(proposed),
+        }
 
 
 class AgentMemoryTests(unittest.TestCase):
@@ -128,7 +149,7 @@ class AgentMemoryTests(unittest.TestCase):
     def test_version(self) -> None:
         result = subprocess.run([sys.executable, str(SCRIPT), "--version"], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.strip(), "agent-memory 0.2.0")
+        self.assertEqual(result.stdout.strip(), "agent-memory 0.3.0")
 
     def test_complete_environment_pair_overrides_legacy_config(self) -> None:
         config = self.base / "config.json"
@@ -165,6 +186,14 @@ class AgentMemoryTests(unittest.TestCase):
         info = agent_memory.project_info(self.project, self.config)
         self.assertEqual(info.project_id, "github.com/example/demo")
         self.assertEqual(info.project_folder, "Agent Memory/projects/github.com/example/demo")
+        self.assertIsNone(agent_memory.normalize_remote("git@..:repo.git"))
+        subprocess.run(
+            ["git", "-C", str(self.project), "remote", "set-url", "origin", "git@..:repo.git"],
+            check=True,
+        )
+        fallback = agent_memory.project_info(self.project, self.config)
+        self.assertTrue(fallback.project_id.startswith("local/project-"))
+        self.assertNotIn("..", fallback.project_folder)
 
     def test_eval_json_parses_structured_failure_even_on_zero_exit(self) -> None:
         fake = self.base / "fake-obsidian"
@@ -199,6 +228,10 @@ class AgentMemoryTests(unittest.TestCase):
         self.assertIn('file.ext == "md"', base)
         self.assertIn('sensitivity != "secret"', base)
         self.assertIn("name: Autoload", base)
+        self.assertIn("authority:", base)
+        self.assertIn("managed_by:", base)
+        self.assertIn("evidence_paths:", base)
+        self.assertIn("evidence_fingerprint:", base)
         self.assertNotIn("<!-- history -->", base)
 
     def test_native_results_cannot_escape_requested_scope(self) -> None:
@@ -347,6 +380,14 @@ class AgentMemoryTests(unittest.TestCase):
         self.assertIn("created: false", update_out)
         self.assertEqual(self.fake.notes[path].content, "Second version.\n")
 
+    def test_write_timeout_recovers_only_after_exact_native_readback(self) -> None:
+        path = "Agent Memory/global/recovered.md"
+        content = "Recovered after timeout.\n"
+        self.fake.timeout_after_write_paths.add(path)
+        result, snapshot = agent_memory.apply_note_content(self.fake, path, content, None)
+        self.assertTrue(result.get("recovered_after_timeout"))
+        self.assertEqual(snapshot.content, content)
+
     def test_existing_write_requires_hash_and_rejects_stale(self) -> None:
         path = "Agent Memory/global/note.md"
         self.fake.notes[path] = agent_memory.NoteSnapshot(path, True, "Current.\n", {})
@@ -375,6 +416,385 @@ class AgentMemoryTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("possible secret-like material", error)
         self.assertFalse(any(call[0] == "apply_write" for call in self.fake.calls))
+
+    def test_evidence_fingerprint_is_stable_and_bounded(self) -> None:
+        source = self.project / "src" / "feature.py"
+        source.parent.mkdir()
+        source.write_text("VALUE = 1\n", encoding="utf-8")
+        info = agent_memory.project_info(self.project, self.config)
+        first = agent_memory.evidence_fingerprint(info, ["src/feature.py"])
+        second = agent_memory.evidence_fingerprint(info, ["src/feature.py", "src/feature.py"])
+        self.assertEqual(first, second)
+        source.write_text("VALUE = 2\n", encoding="utf-8")
+        self.assertNotEqual(first[0], agent_memory.evidence_fingerprint(info, ["src/feature.py"])[0])
+        with self.assertRaisesRegex(agent_memory.AgentMemoryError, "unsafe evidence path"):
+            agent_memory.evidence_fingerprint(info, ["../outside"])
+        link = self.project / "src" / "linked.py"
+        link.symlink_to(source)
+        with self.assertRaisesRegex(agent_memory.AgentMemoryError, "symlink"):
+            agent_memory.evidence_fingerprint(info, ["src/linked.py"])
+        large = self.project / "large.bin"
+        large.write_bytes(b"x" * (agent_memory.MAX_EVIDENCE_FILE_BYTES + 1))
+        with self.assertRaisesRegex(agent_memory.AgentMemoryError, "evidence file exceeds"):
+            agent_memory.evidence_fingerprint(info, ["large.bin"])
+
+    def test_freshness_state_matrix(self) -> None:
+        source = self.project / "contract.py"
+        source.write_text("VERSION = 1\n", encoding="utf-8")
+        info = agent_memory.project_info(self.project, self.config)
+        fingerprint, paths = agent_memory.evidence_fingerprint(info, ["contract.py"])
+        base = {
+            "managed_by": "agent-memory",
+            "evidence_paths": paths,
+            "evidence_fingerprint": fingerprint,
+        }
+        path = f"{info.project_folder}/note.md"
+        descriptive = agent_memory.NoteSnapshot(path, True, "Fact", {**base, "authority": "descriptive"})
+        normative = agent_memory.NoteSnapshot(path, True, "Rule", {**base, "authority": "normative"})
+        no_evidence = agent_memory.NoteSnapshot(
+            path, True, "Rule", {"managed_by": "agent-memory", "authority": "normative"}
+        )
+        drift = agent_memory.NoteSnapshot(
+            path, True, "Rule", {**base, "authority": "normative", "state": "disputed"}
+        )
+        manual = agent_memory.NoteSnapshot(path, True, "Manual", {})
+        self.assertEqual(agent_memory.note_freshness(descriptive, info).status, "fresh")
+        self.assertEqual(agent_memory.note_freshness(normative, info).status, "aligned")
+        self.assertEqual(agent_memory.note_freshness(no_evidence, info).status, "normative")
+        self.assertEqual(agent_memory.note_freshness(drift, info).status, "drift")
+        self.assertEqual(agent_memory.note_freshness(manual, info).status, "untracked")
+
+    def test_context_freshness_gates_descriptive_but_preserves_normative(self) -> None:
+        source = self.project / "contract.py"
+        source.write_text("VERSION = 2\n", encoding="utf-8")
+        info = agent_memory.project_info(self.project, self.config)
+        descriptive = f"{info.project_folder}/descriptive.md"
+        normative = f"{info.project_folder}/normative.md"
+        self.fake.search_data = {
+            "Agent Memory/global": [],
+            info.project_folder: [descriptive, normative],
+        }
+        shared = {
+            "managed_by": "agent-memory",
+            "autoload": True,
+            "evidence_paths": ["contract.py"],
+            "evidence_fingerprint": "sha256:stale",
+        }
+        self.fake.notes[descriptive] = agent_memory.NoteSnapshot(
+            descriptive,
+            True,
+            "The implementation currently uses version 1.",
+            {**shared, "title": "Current contract", "authority": "descriptive", "trust": "repo-derived"},
+        )
+        self.fake.notes[normative] = agent_memory.NoteSnapshot(
+            normative,
+            True,
+            "The public contract must remain compatible.",
+            {**shared, "title": "Compatibility", "authority": "normative", "trust": "user-confirmed"},
+        )
+        code, output, error = self.run_cli("context", "--cwd", str(self.project), "--max-chars", "4000")
+        self.assertEqual((code, error), (0, ""))
+        self.assertNotIn("implementation currently uses version 1", output)
+        self.assertIn("needs-review", output)
+        self.assertIn("public contract must remain compatible", output)
+        self.assertIn("review-required", output)
+
+    def test_search_labels_stale_project_memory(self) -> None:
+        source = self.project / "implementation.py"
+        source.write_text("CURRENT = 2\n", encoding="utf-8")
+        info = agent_memory.project_info(self.project, self.config)
+        path = f"{info.project_folder}/old.md"
+        self.fake.context_data[info.project_folder] = [
+            {"file": path, "matches": [{"line": 1, "text": "Old implementation"}]}
+        ]
+        self.fake.notes[path] = agent_memory.NoteSnapshot(
+            path,
+            True,
+            "Old implementation",
+            {
+                "title": "Old fact",
+                "managed_by": "agent-memory",
+                "authority": "descriptive",
+                "trust": "repo-derived",
+                "evidence_paths": ["implementation.py"],
+                "evidence_fingerprint": "sha256:stale",
+            },
+        )
+        code, output, error = self.run_cli(
+            "search", "implementation", "--scope", "project", "--cwd", str(self.project)
+        )
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("Freshness: `needs-review`", output)
+        self.assertIn("Old implementation", output)
+
+    def test_closeout_dry_run_routes_project_and_inbox(self) -> None:
+        source = self.project / "src" / "auth.py"
+        source.parent.mkdir()
+        source.write_text("AUTH = 'jwt'\n", encoding="utf-8")
+        manifest = self.content_file(
+            "closeout.json",
+            json.dumps(
+                {
+                    "changes": [
+                        {
+                            "target": "project",
+                            "path": "architecture/authentication.md",
+                            "title": "Authentication architecture",
+                            "type": "fact",
+                            "authority": "descriptive",
+                            "trust": "repo-derived",
+                            "source": "code",
+                            "autoload": True,
+                            "evidence_paths": ["src/auth.py"],
+                            "verified_by": [],
+                            "body": "Authentication currently uses JWT.",
+                        },
+                        {
+                            "target": "inbox",
+                            "path": "preferences/concise-output.md",
+                            "title": "Possible concise-output preference",
+                            "type": "preference",
+                            "authority": "normative",
+                            "trust": "model-inferred",
+                            "source": "agent-inference",
+                            "intended_scope": "global",
+                            "autoload": True,
+                            "evidence_paths": [],
+                            "verified_by": [],
+                            "body": "The user may prefer concise output.",
+                        },
+                    ]
+                }
+            ),
+        )
+        code, output, error = self.run_cli(
+            "closeout", "--cwd", str(self.project), "--manifest", str(manifest)
+        )
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("projects/github.com/example/demo/architecture/authentication.md", output)
+        self.assertIn("inbox/github.com/example/demo/preferences/concise-output.md", output)
+        self.assertIn('managed_by: "agent-memory"', output)
+        self.assertIn("evidence_fingerprint:", output)
+        self.assertIn('autoload: false', output)
+        self.assertIn("written: false", output)
+        self.assertFalse(self.fake.notes)
+
+    def test_closeout_applies_managed_note_and_rejects_manual_overwrite(self) -> None:
+        source = self.project / "service.py"
+        source.write_text("PORT = 8080\n", encoding="utf-8")
+        change = {
+            "target": "project",
+            "path": "runbook/service-port.md",
+            "title": "Service port",
+            "type": "runbook",
+            "authority": "descriptive",
+            "trust": "runtime-verified",
+            "source": "runtime",
+            "autoload": True,
+            "evidence_paths": ["service.py"],
+            "verified_by": ["python service.py --check"],
+            "body": "The verified development port is 8080.",
+        }
+        manifest = self.content_file("apply.json", json.dumps({"changes": [change]}))
+        code, output, error = self.run_cli(
+            "closeout", "--cwd", str(self.project), "--manifest", str(manifest), "--apply"
+        )
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("created: 1", output)
+        info = agent_memory.project_info(self.project, self.config)
+        target = f"{info.project_folder}/runbook/service-port.md"
+        self.assertEqual(self.fake.notes[target].properties["managed_by"], "agent-memory")
+        repeat_code, repeat_output, repeat_error = self.run_cli(
+            "closeout", "--cwd", str(self.project), "--manifest", str(manifest), "--apply"
+        )
+        self.assertEqual((repeat_code, repeat_error), (0, ""))
+        self.assertIn("skipped: 1", repeat_output)
+
+        manual = f"{info.project_folder}/manual.md"
+        self.fake.notes[manual] = agent_memory.NoteSnapshot(manual, True, "Human note.\n", {"title": "Human"})
+        change["path"] = "manual.md"
+        rejected = self.content_file("rejected.json", json.dumps({"changes": [change]}))
+        rejected_code, _, rejected_error = self.run_cli(
+            "closeout", "--cwd", str(self.project), "--manifest", str(rejected), "--apply"
+        )
+        self.assertEqual(rejected_code, 2)
+        self.assertIn("not managed by agent-memory", rejected_error)
+        self.assertEqual(self.fake.notes[manual].content, "Human note.\n")
+
+    def test_closeout_rejects_secret_manual_gitless_low_confidence_and_duplicates(self) -> None:
+        info = agent_memory.project_info(self.project, self.config)
+        secret_path = f"{info.project_folder}/secret.md"
+        self.fake.notes[secret_path] = agent_memory.NoteSnapshot(
+            secret_path,
+            True,
+            "---\nmanaged_by: agent-memory\n---\n\ntoken=supersecretvalue\n",
+            {"managed_by": "agent-memory", "authority": "descriptive"},
+        )
+        safe_change = {
+            "target": "project",
+            "path": "secret.md",
+            "title": "Safe replacement",
+            "type": "fact",
+            "authority": "descriptive",
+            "trust": "repo-derived",
+            "source": "code",
+            "autoload": True,
+            "evidence_paths": ["README.md"],
+            "verified_by": [],
+            "body": "Safe replacement body.",
+        }
+        (self.project / "README.md").write_text("Evidence\n", encoding="utf-8")
+        secret_manifest = self.content_file("secret-current.json", json.dumps({"changes": [safe_change]}))
+        secret_code, secret_output, secret_error = self.run_cli(
+            "closeout", "--cwd", str(self.project), "--manifest", str(secret_manifest)
+        )
+        self.assertEqual(secret_code, 2)
+        self.assertNotIn("supersecretvalue", secret_output)
+        self.assertIn("possible secret-like material", secret_error)
+
+        no_git = self.base / "plain"
+        no_git.mkdir()
+        normative = {
+            **safe_change,
+            "path": "requirement.md",
+            "authority": "normative",
+            "trust": "user-confirmed",
+            "source": "current-user-instruction",
+            "evidence_paths": [],
+            "body": "The project must preserve compatibility.",
+        }
+        no_git_manifest = self.content_file("no-git.json", json.dumps({"changes": [normative]}))
+        no_git_code, _, no_git_error = self.run_cli(
+            "closeout", "--cwd", str(no_git), "--manifest", str(no_git_manifest)
+        )
+        self.assertEqual(no_git_code, 2)
+        self.assertIn("Git project root", no_git_error)
+
+        inferred = {
+            **safe_change,
+            "path": "old-guess.md",
+            "state": "superseded",
+            "trust": "model-inferred",
+            "source": "agent-inference",
+            "evidence_paths": [],
+        }
+        inferred_manifest = self.content_file("inferred.json", json.dumps({"changes": [inferred]}))
+        inferred_code, _, inferred_error = self.run_cli(
+            "closeout", "--cwd", str(self.project), "--manifest", str(inferred_manifest)
+        )
+        self.assertEqual(inferred_code, 2)
+        self.assertIn("route low-confidence", inferred_error)
+
+        duplicate = {**safe_change, "path": "duplicate.md"}
+        duplicate_manifest = self.content_file(
+            "duplicate.json", json.dumps({"changes": [duplicate, duplicate]})
+        )
+        duplicate_code, _, duplicate_error = self.run_cli(
+            "closeout", "--cwd", str(self.project), "--manifest", str(duplicate_manifest), "--apply"
+        )
+        self.assertEqual(duplicate_code, 2)
+        self.assertIn("duplicate closeout target", duplicate_error)
+        self.assertNotIn(f"{info.project_folder}/duplicate.md", self.fake.notes)
+
+        protected_path = f"{info.project_folder}/protected.md"
+        self.fake.notes[protected_path] = agent_memory.NoteSnapshot(
+            protected_path,
+            True,
+            "Protected managed note.\n",
+            {
+                "managed_by": "agent-memory",
+                "authority": "descriptive",
+                "sensitivity": "local-only",
+            },
+        )
+        protected = {**safe_change, "path": "protected.md"}
+        protected_manifest = self.content_file(
+            "protected.json", json.dumps({"changes": [protected]})
+        )
+        protected_code, _, protected_error = self.run_cli(
+            "closeout", "--cwd", str(self.project), "--manifest", str(protected_manifest), "--apply"
+        )
+        self.assertEqual(protected_code, 2)
+        self.assertIn("protected from overwrite", protected_error)
+        self.assertEqual(self.fake.notes[protected_path].content, "Protected managed note.\n")
+
+    def test_closeout_reports_partial_failure_and_enforces_cas(self) -> None:
+        source = self.project / "evidence.py"
+        source.write_text("VALUE = 1\n", encoding="utf-8")
+        base_change = {
+            "target": "project",
+            "title": "Fact",
+            "type": "fact",
+            "authority": "descriptive",
+            "trust": "repo-derived",
+            "source": "code",
+            "autoload": True,
+            "evidence_paths": ["evidence.py"],
+            "verified_by": [],
+            "body": "Verified fact.",
+        }
+        info = agent_memory.project_info(self.project, self.config)
+        first = {**base_change, "path": "first.md"}
+        second = {**base_change, "path": "second.md"}
+        second_path = f"{info.project_folder}/second.md"
+        self.fake.write_results_by_path[second_path] = {
+            "ok": False,
+            "code": "STALE_WRITE",
+            "current_hash": "sha256:concurrent",
+        }
+        manifest = self.content_file("partial.json", json.dumps({"changes": [first, second]}))
+        code, output, error = self.run_cli(
+            "closeout", "--cwd", str(self.project), "--manifest", str(manifest), "--apply"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("stale note", error)
+        self.assertIn("created: 1", output)
+        self.assertIn("failed: 1", output)
+        self.assertIn(f"{info.project_folder}/first.md", self.fake.notes)
+
+    def test_closeout_policy_and_explicit_no_memory_result(self) -> None:
+        no_memory = self.content_file(
+            "none.json", json.dumps({"changes": [], "no_memory_reason": "Only formatting changed."})
+        )
+        code, output, error = self.run_cli(
+            "closeout", "--cwd", str(self.project), "--manifest", str(no_memory), "--apply"
+        )
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("no durable memory", output)
+        invalid = self.content_file("invalid.json", json.dumps({"changes": []}))
+        invalid_code, _, invalid_error = self.run_cli(
+            "closeout", "--cwd", str(self.project), "--manifest", str(invalid)
+        )
+        self.assertEqual(invalid_code, 2)
+        self.assertIn("no_memory_reason", invalid_error)
+
+        unsafe = self.content_file(
+            "unsafe.json",
+            json.dumps(
+                {
+                    "changes": [
+                        {
+                            "target": "project",
+                            "path": "guess.md",
+                            "title": "Guess",
+                            "type": "fact",
+                            "authority": "descriptive",
+                            "trust": "model-inferred",
+                            "source": "agent-inference",
+                            "autoload": True,
+                            "evidence_paths": [],
+                            "verified_by": [],
+                            "body": "An unsupported guess.",
+                        }
+                    ]
+                }
+            ),
+        )
+        unsafe_code, _, unsafe_error = self.run_cli(
+            "closeout", "--cwd", str(self.project), "--manifest", str(unsafe), "--apply"
+        )
+        self.assertEqual(unsafe_code, 2)
+        self.assertIn("route low-confidence", unsafe_error)
 
     def test_open_requires_existing_allowlisted_note(self) -> None:
         path = "Agent Memory/global/open.md"

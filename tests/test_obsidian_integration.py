@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -26,9 +27,13 @@ class ObsidianIntegrationTests(unittest.TestCase):
         self.relative = f"inbox/{stem}.md"
         self.path = agent_memory.memory_relative_note(self.config, self.relative)
         self.base_path = agent_memory.join_vault_path(self.config.memory_folder, "inbox", f"{stem}.base")
+        self.repo = SCRIPT.parents[3]
+        self.info = agent_memory.project_info(self.repo, self.config)
+        self.closeout_relative = f"integration/{stem}.md"
+        self.closeout_path = agent_memory.join_vault_path(self.info.project_folder, self.closeout_relative)
 
     def tearDown(self) -> None:
-        paths = json.dumps([self.path, self.base_path], ensure_ascii=False)
+        paths = json.dumps([self.path, self.base_path, self.closeout_path], ensure_ascii=False)
         code = f"""(async()=>{{for(const p of {paths}){{const f=app.vault.getAbstractFileByPath(p);if(f)await app.vault.delete(f,true)}}return JSON.stringify({{ok:true}})}})()"""
         try:
             self.client.eval_json(code)
@@ -89,6 +94,63 @@ class ObsidianIntegrationTests(unittest.TestCase):
         self.assertTrue(updated.get("ok"), updated)
         self.assertEqual(stale.get("code"), "STALE_WRITE")
         self.assertEqual(self.client.get_note(self.path).content, second)
+
+    def test_automatic_closeout_note_has_native_properties_and_fresh_evidence(self) -> None:
+        change = {
+            "target": "project",
+            "path": self.closeout_relative,
+            "title": "Synthetic closeout integration",
+            "type": "fact",
+            "authority": "descriptive",
+            "trust": "repo-derived",
+            "source": "code",
+            "autoload": True,
+            "evidence_paths": ["README.md"],
+            "verified_by": [],
+            "body": "The integration fixture is backed by the repository README.",
+        }
+
+        def run_closeout() -> subprocess.CompletedProcess[str]:
+            handle = tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False)
+            with handle:
+                json.dump({"changes": [change]}, handle)
+            try:
+                return subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT),
+                        "closeout",
+                        "--cwd",
+                        str(self.repo),
+                        "--manifest",
+                        handle.name,
+                        "--apply",
+                    ],
+                    cwd=self.repo,
+                    text=True,
+                    capture_output=True,
+                    timeout=120,
+                    check=False,
+                )
+            finally:
+                Path(handle.name).unlink(missing_ok=True)
+
+        created = run_closeout()
+        self.assertEqual((created.returncode, created.stderr), (0, ""), created.stdout)
+        self.assertIn("created: 1", created.stdout)
+        snapshot = self.client.get_note(self.closeout_path)
+        self.assertEqual(snapshot.properties.get("managed_by"), "agent-memory")
+        self.assertEqual(snapshot.properties.get("authority"), "descriptive")
+        self.assertEqual(snapshot.properties.get("evidence_paths"), ["README.md"])
+        self.assertEqual(agent_memory.note_freshness(snapshot, self.info).status, "fresh")
+
+        change["body"] = "The updated integration fixture remains backed by the repository README."
+        updated = run_closeout()
+        self.assertEqual((updated.returncode, updated.stderr), (0, ""), updated.stdout)
+        self.assertIn("updated: 1", updated.stdout)
+        verified = self.client.get_note(self.closeout_path)
+        self.assertIn("updated integration fixture", verified.content)
+        self.assertEqual(agent_memory.note_freshness(verified, self.info).status, "fresh")
 
 
 if __name__ == "__main__":

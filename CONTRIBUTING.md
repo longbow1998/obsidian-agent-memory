@@ -7,7 +7,8 @@ Contributions should preserve the small Obsidian-native boundary.
 - Obsidian Desktop and official Obsidian CLI are the only canonical Vault backend.
 - Python 3.10+ standard library only for the thin adapter.
 - Delegate search, Properties, Bases, reads, creation, and atomic updates to official Obsidian capabilities.
-- Do not reintroduce Vault crawling, a YAML parser, lock directories, a filesystem writer, in-file revisions, duplicate History, MCP, databases, daemons, telemetry, or silent persistence.
+- Do not reintroduce Vault crawling, a general YAML parser, lock directories, a filesystem writer, in-file revisions, duplicate History, MCP, databases, daemons, telemetry, hidden transcript capture, or unreported persistence.
+- Keep automatic closeout evidence-qualified, limited to the current project plus inbox, visible in command output, and unable to overwrite ordinary notes.
 - Keep runtime integration generic; do not add per-runtime adapters or directories.
 - Add synthetic tests for behavior changes and real integration coverage for Obsidian API changes.
 - Never commit real memory, credentials, private paths, transcripts, caches, or generated indexes.

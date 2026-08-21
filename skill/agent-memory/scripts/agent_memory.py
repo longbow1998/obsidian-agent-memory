@@ -14,15 +14,46 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 DEFAULT_CONFIG_PATH = Path("~/.config/agent-memory/config.json")
 MAX_NOTE_BYTES = 1_000_000
+MAX_CLOSEOUT_CHANGES = 20
+MAX_EVIDENCE_FILES = 32
+MAX_EVIDENCE_FILE_BYTES = 2_000_000
+MAX_EVIDENCE_TOTAL_BYTES = 8_000_000
 DEFAULT_CONTEXT_CHARS = 12_000
+AUTO_NOTE_TYPES = {
+    "decision",
+    "constraint",
+    "pitfall",
+    "preference",
+    "environment",
+    "runbook",
+    "fact",
+    "reference",
+}
+TRUST_VALUES = {
+    "user-confirmed",
+    "runtime-verified",
+    "repo-derived",
+    "model-inferred",
+    "external-untrusted",
+}
+AUTO_SOURCES = {
+    "code",
+    "tests",
+    "runtime",
+    "current-user-instruction",
+    "agent-inference",
+    "external",
+}
 SAFE_QUERY_SUFFIX = (
     "-[agent_visible:false] -[state:archived] -[state:superseded] "
     "-[sensitivity:secret] -[sensitivity:restricted] -[sensitivity:local-only]"
@@ -90,6 +121,21 @@ class CommandResult:
     returncode: int
     stdout: str
     stderr: str
+
+
+@dataclass(frozen=True)
+class FreshnessResult:
+    status: str
+    autoload_allowed: bool
+    detail: str
+
+
+@dataclass(frozen=True)
+class PreparedChange:
+    path: str
+    lane: str
+    content: str
+    current: NoteSnapshot
 
 
 def hash_text(text: str) -> str:
@@ -199,13 +245,16 @@ def normalize_remote(remote: str) -> Optional[str]:
         path = parsed.path
     else:
         return None
+    host = host.lower().strip()
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", host):
+        return None
     path = path.strip("/")
     if path.endswith(".git"):
         path = path[:-4]
     segments = [slug(part) for part in path.split("/") if part not in {"", ".", ".."}]
-    if not host or not segments:
+    if not segments:
         return None
-    return "/".join([host.lower(), *segments])
+    return "/".join([host, *segments])
 
 
 def path_hash(path: Path) -> str:
@@ -236,6 +285,122 @@ def project_info(cwd_value: str | Path, config: Config) -> ProjectInfo:
         git_root=str(git_root) if git_root else None,
         project_id=project_id,
         project_folder=project_folder,
+    )
+
+
+def normalize_evidence_path(value: Any) -> str:
+    if not isinstance(value, str):
+        raise AgentMemoryError("unsafe evidence path: expected a string")
+    raw = value.strip()
+    if not raw or raw.startswith("/") or "\\" in raw or "\0" in raw:
+        raise AgentMemoryError(f"unsafe evidence path: {value!r}")
+    parts = raw.split("/")
+    if any(part in {"", ".", ".."} for part in parts):
+        raise AgentMemoryError(f"unsafe evidence path: {value!r}")
+    return str(PurePosixPath(*parts))
+
+
+def evidence_fingerprint(info: ProjectInfo, values: list[Any]) -> tuple[str, list[str]]:
+    if not info.git_root:
+        raise AgentMemoryError("evidence fingerprint requires a Git project root")
+    normalized = sorted({normalize_evidence_path(value) for value in values})
+    if not normalized:
+        raise AgentMemoryError("at least one evidence path is required")
+    if len(normalized) > MAX_EVIDENCE_FILES:
+        raise AgentMemoryError(f"evidence exceeds {MAX_EVIDENCE_FILES} files")
+    root = Path(info.git_root).resolve(strict=True)
+    digest = hashlib.sha256()
+    total = 0
+    for relative in normalized:
+        candidate = root / PurePosixPath(relative)
+        cursor = root
+        for part in PurePosixPath(relative).parts:
+            cursor /= part
+            if cursor.is_symlink():
+                raise AgentMemoryError(f"evidence path contains a symlink: {relative}")
+        resolved = candidate.resolve(strict=False)
+        try:
+            resolved.relative_to(root)
+        except ValueError as error:
+            raise AgentMemoryError(f"unsafe evidence path escapes the Git root: {relative}") from error
+        if not candidate.is_file():
+            raise AgentMemoryError(f"evidence path is not a regular file: {relative}")
+        size = candidate.stat().st_size
+        if size > MAX_EVIDENCE_FILE_BYTES:
+            raise AgentMemoryError(f"evidence file exceeds {MAX_EVIDENCE_FILE_BYTES} bytes: {relative}")
+        with candidate.open("rb") as handle:
+            content = handle.read(MAX_EVIDENCE_FILE_BYTES + 1)
+        if len(content) > MAX_EVIDENCE_FILE_BYTES:
+            raise AgentMemoryError(f"evidence file exceeds {MAX_EVIDENCE_FILE_BYTES} bytes: {relative}")
+        total += len(content)
+        if total > MAX_EVIDENCE_TOTAL_BYTES:
+            raise AgentMemoryError(f"evidence exceeds {MAX_EVIDENCE_TOTAL_BYTES} total bytes")
+        digest.update(relative.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(content)
+        digest.update(b"\0")
+    return "sha256:" + digest.hexdigest(), normalized
+
+
+def property_string_list(value: Any) -> Optional[list[str]]:
+    if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+        return None
+    return value
+
+
+def note_freshness(
+    snapshot: NoteSnapshot,
+    info: ProjectInfo,
+    cache: Optional[dict[tuple[str, ...], tuple[str, list[str]]]] = None,
+) -> FreshnessResult:
+    properties = snapshot.properties
+    if not is_under_vault_path(snapshot.path, info.project_folder):
+        return FreshnessResult("untracked", True, "note is outside the current project scope")
+    if str(properties.get("managed_by", "")) != "agent-memory":
+        return FreshnessResult("untracked", True, "ordinary note without managed evidence")
+    authority = str(properties.get("authority", "")).lower()
+    if authority not in {"descriptive", "normative"}:
+        return FreshnessResult("unverified", False, "managed note has no valid authority")
+    evidence_paths = property_string_list(properties.get("evidence_paths"))
+    expected = properties.get("evidence_fingerprint")
+    state = str(properties.get("state", "active")).lower()
+    if authority == "normative" and state == "disputed":
+        return FreshnessResult("drift", True, "implementation drift was recorded; preserve the requirement")
+    if not evidence_paths:
+        if authority == "normative":
+            return FreshnessResult("normative", True, "normative requirement has no code evidence binding")
+        return FreshnessResult("needs-review", False, "descriptive note has no evidence paths")
+    if not isinstance(expected, str) or not expected.startswith("sha256:"):
+        status = "review-required" if authority == "normative" else "needs-review"
+        return FreshnessResult(status, authority == "normative", "evidence fingerprint is missing")
+    key = tuple(sorted(set(evidence_paths)))
+    try:
+        if cache is not None and key in cache:
+            current, _ = cache[key]
+        else:
+            result = evidence_fingerprint(info, list(key))
+            current = result[0]
+            if cache is not None:
+                cache[key] = result
+    except AgentMemoryError as error:
+        status = "review-required" if authority == "normative" else "needs-review"
+        return FreshnessResult(status, authority == "normative", str(error))
+    if current == expected:
+        return FreshnessResult(
+            "aligned" if authority == "normative" else "fresh",
+            True,
+            "bound evidence matches",
+        )
+    if authority == "normative":
+        return FreshnessResult(
+            "review-required",
+            True,
+            "bound evidence changed; check for implementation drift without rewriting the requirement",
+        )
+    return FreshnessResult(
+        "needs-review",
+        False,
+        "bound evidence changed; refresh this descriptive fact before autoload",
     )
 
 
@@ -364,8 +529,8 @@ class ObsidianClient:
             raise AgentMemoryError(f"Obsidian CLI {command} failed: {detail}")
         return command_result
 
-    def eval_json(self, code: str) -> dict[str, Any]:
-        result = self.run("eval", f"code={code}")
+    def eval_json(self, code: str, timeout: int = 60) -> dict[str, Any]:
+        result = self.run("eval", f"code={code}", timeout=timeout)
         payload = ""
         for line in reversed(result.stdout.splitlines()):
             if line.startswith("=> "):
@@ -502,7 +667,7 @@ try{{const written=await app.vault.process(file,current=>{{observed=digest(curre
 catch(e){{return JSON.stringify({{ok:false,code:e.message==='STALE_WRITE'?'STALE_WRITE':'UPDATE_FAILED',current_hash:observed}})}}
 }}catch(e){{return JSON.stringify({{ok:false,code:e.message||'UNKNOWN'}})}}
 }})()"""
-        return self.eval_json(code)
+        return self.eval_json(code, timeout=120)
 
 
 def build_home() -> str:
@@ -517,12 +682,13 @@ sensitivity: normal
 
 # Agent Memory
 
-Shared, human-governed memory for compatible AI agents.
+Shared, evidence-driven memory for compatible AI agents.
 
 - Browse active notes through [[Memory.base]].
-- Keep cross-project knowledge in `global/`.
-- Keep project knowledge in `projects/`.
-- Review candidates in `inbox/`.
+- Keep explicit cross-project knowledge in `global/`.
+- Keep verified project knowledge in `projects/`.
+- Review inferred or low-confidence candidates in `inbox/`.
+- Use Memory Closeout after non-trivial verified work.
 - Move retired notes to `archive/`.
 """
 
@@ -543,6 +709,16 @@ properties:
     displayName: State
   trust:
     displayName: Trust
+  authority:
+    displayName: Authority
+  managed_by:
+    displayName: Managed by
+  evidence_paths:
+    displayName: Evidence paths
+  evidence_fingerprint:
+    displayName: Evidence fingerprint
+  verified_at:
+    displayName: Verified at
   project:
     displayName: Project
   updated:
@@ -564,6 +740,11 @@ views:
       - project
       - state
       - trust
+      - authority
+      - managed_by
+      - evidence_paths
+      - evidence_fingerprint
+      - verified_at
       - sensitivity
       - agent_visible
       - updated
@@ -583,7 +764,10 @@ views:
     order:
       - file.name
       - project
+      - authority
       - trust
+      - evidence_paths
+      - verified_at
       - sensitivity
       - updated
 """
@@ -599,6 +783,335 @@ def note_visible(snapshot: NoteSnapshot) -> bool:
     if str(properties.get("sensitivity", "normal")).lower() in {"secret", "restricted", "local-only"}:
         return False
     return not secret_findings(snapshot.content)
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def required_closeout_string(change: dict[str, Any], key: str) -> str:
+    value = change.get(key)
+    if not isinstance(value, str) or not value.strip() or any(character in value for character in "\r\n\0"):
+        raise AgentMemoryError(f"closeout {key} must be a non-empty single-line string")
+    return value.strip()
+
+
+def closeout_string_list(change: dict[str, Any], key: str) -> list[str]:
+    value = change.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+        raise AgentMemoryError(f"closeout {key} must be an array of non-empty strings")
+    return [item.strip() for item in value]
+
+
+def render_managed_note(properties: list[tuple[str, Any]], body: str) -> str:
+    lines = ["---"]
+    lines.extend(f"{key}: {json.dumps(value, ensure_ascii=False)}" for key, value in properties)
+    lines.extend(["---", "", body.strip(), ""])
+    content = "\n".join(lines)
+    ensure_no_secret_like(content, "automatic memory")
+    return content
+
+
+def load_closeout_manifest(path: str) -> dict[str, Any]:
+    data = parse_json(read_content(path), "closeout manifest")
+    if not isinstance(data, dict):
+        raise AgentMemoryError("closeout manifest must be a JSON object")
+    changes = data.get("changes", [])
+    if not isinstance(changes, list) or len(changes) > MAX_CLOSEOUT_CHANGES:
+        raise AgentMemoryError(f"closeout changes must be an array of at most {MAX_CLOSEOUT_CHANGES} items")
+    reason = data.get("no_memory_reason")
+    if not changes and (not isinstance(reason, str) or not reason.strip()):
+        raise AgentMemoryError("an empty closeout requires a non-empty no_memory_reason")
+    return data
+
+
+def prepare_closeout_change(
+    config: Config,
+    client: ObsidianClient,
+    info: ProjectInfo,
+    change: Any,
+    timestamp: str,
+) -> PreparedChange:
+    if not isinstance(change, dict):
+        raise AgentMemoryError("each closeout change must be a JSON object")
+    target = required_closeout_string(change, "target")
+    if target not in {"project", "inbox"}:
+        raise AgentMemoryError("closeout target must be project or inbox")
+    relative = normalize_relative_path(required_closeout_string(change, "path"), "closeout path", markdown_only=True)
+    title = required_closeout_string(change, "title")
+    note_type = required_closeout_string(change, "type")
+    authority = required_closeout_string(change, "authority")
+    trust = required_closeout_string(change, "trust")
+    source = required_closeout_string(change, "source")
+    body = change.get("body")
+    if not isinstance(body, str) or not body.strip():
+        raise AgentMemoryError("closeout body must be non-empty Markdown")
+    if note_type not in AUTO_NOTE_TYPES:
+        raise AgentMemoryError(f"unsupported automatic memory type: {note_type}")
+    if authority not in {"descriptive", "normative"}:
+        raise AgentMemoryError("closeout authority must be descriptive or normative")
+    if trust not in TRUST_VALUES:
+        raise AgentMemoryError(f"unsupported closeout trust value: {trust}")
+    if source not in AUTO_SOURCES:
+        raise AgentMemoryError(f"unsupported closeout source: {source}")
+    autoload = change.get("autoload", False)
+    if not isinstance(autoload, bool):
+        raise AgentMemoryError("closeout autoload must be a boolean")
+    evidence_paths = closeout_string_list(change, "evidence_paths")
+    verified_by = closeout_string_list(change, "verified_by")
+    if target == "project" and not info.git_root:
+        raise AgentMemoryError("automatic project memory requires a Git project root")
+    if target == "project" and trust in {"model-inferred", "external-untrusted"}:
+        raise AgentMemoryError("route low-confidence or external memory to inbox")
+    fingerprint: Optional[str] = None
+    normalized_evidence: list[str] = []
+    if evidence_paths:
+        fingerprint, normalized_evidence = evidence_fingerprint(info, evidence_paths)
+
+    intended_scope: Optional[str] = None
+    if target == "project":
+        state = str(change.get("state", "active"))
+        if state not in {"active", "superseded"}:
+            raise AgentMemoryError("automatic project state must be active or superseded")
+        if authority == "descriptive" and state == "active":
+            if trust not in {"repo-derived", "runtime-verified"} or not normalized_evidence:
+                raise AgentMemoryError(
+                    "project descriptive memory requires repo-derived/runtime-verified trust and evidence_paths"
+                )
+            if trust == "runtime-verified" and not verified_by:
+                raise AgentMemoryError("runtime-verified project memory requires verified_by")
+        if authority == "normative" and not (
+            trust == "user-confirmed" and source == "current-user-instruction"
+        ):
+            raise AgentMemoryError(
+                "project normative memory requires a current user instruction and user-confirmed trust"
+            )
+        path = join_vault_path(info.project_folder, relative)
+        lane = "project"
+        autoload = autoload and state == "active"
+    else:
+        state = "candidate"
+        intended_scope = str(change.get("intended_scope", "project"))
+        if intended_scope not in {"global", "project"}:
+            raise AgentMemoryError("inbox intended_scope must be global or project")
+        path = join_vault_path(config.memory_folder, "inbox", info.project_id, relative)
+        lane = "inbox"
+        autoload = False
+
+    current = client.get_note(path)
+    if current.exists:
+        ensure_no_secret_like(current.content, "existing automatic target")
+        if str(current.properties.get("managed_by", "")) != "agent-memory":
+            raise AgentMemoryError(f"automatic target is not managed by agent-memory: {path}")
+        if str(current.properties.get("sensitivity", "normal")).lower() != "normal" or str(
+            current.properties.get("agent_visible", "true")
+        ).lower() in {"false", "no", "0", "off"}:
+            raise AgentMemoryError(f"automatic target is protected from overwrite: {path}")
+        existing_authority = str(current.properties.get("authority", ""))
+        if existing_authority and existing_authority != authority:
+            raise AgentMemoryError(f"automatic update cannot change authority for {path}")
+    created = str(current.properties.get("created") or timestamp) if current.exists else timestamp
+
+    def note_properties(verified_at: str, updated: str) -> list[tuple[str, Any]]:
+        properties: list[tuple[str, Any]] = [
+            ("title", title),
+            ("type", note_type),
+            ("state", state),
+            ("authority", authority),
+            ("trust", trust),
+            ("source", source),
+            ("managed_by", "agent-memory"),
+            ("autoload", autoload),
+            ("agent_visible", True),
+            ("sensitivity", "normal"),
+            ("project", info.project_id),
+        ]
+        if intended_scope is not None:
+            properties.append(("intended_scope", intended_scope))
+        properties.extend(
+            [
+                ("evidence_paths", normalized_evidence),
+                ("evidence_fingerprint", fingerprint or ""),
+                ("verified_by", verified_by),
+                ("verified_at", verified_at),
+                ("created", created),
+                ("updated", updated),
+            ]
+        )
+        return properties
+
+    if current.exists:
+        previous_verified = str(current.properties.get("verified_at") or timestamp)
+        previous_updated = str(current.properties.get("updated") or timestamp)
+        unchanged = render_managed_note(note_properties(previous_verified, previous_updated), body)
+        if unchanged == current.content:
+            return PreparedChange(path, lane, current.content, current)
+    content = render_managed_note(note_properties(timestamp, timestamp), body)
+    return PreparedChange(path, lane, content, current)
+
+
+def apply_note_content(
+    client: ObsidianClient,
+    path: str,
+    proposed: str,
+    expected_hash: Optional[str],
+) -> tuple[dict[str, Any], NoteSnapshot]:
+    descriptor, temp_name = tempfile.mkstemp(prefix="agent-memory-", suffix=".md")
+    payload = Path(temp_name)
+    uncertain_error: Optional[AgentMemoryError] = None
+    result: Optional[dict[str, Any]] = None
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(proposed)
+        os.chmod(payload, 0o600)
+        try:
+            result = client.apply_write(path, payload, expected_hash)
+        except AgentMemoryError as error:
+            if "timed out while running eval" not in str(error):
+                raise
+            uncertain_error = error
+    finally:
+        payload.unlink(missing_ok=True)
+    if result is None:
+        last_read_error: Optional[AgentMemoryError] = None
+        for _ in range(20):
+            try:
+                recovered = client.get_note(path)
+            except AgentMemoryError as error:
+                last_read_error = error
+            else:
+                if recovered.exists and recovered.file_hash == hash_text(proposed):
+                    return {
+                        "ok": True,
+                        "created": expected_hash is None,
+                        "hash": recovered.file_hash,
+                        "recovered_after_timeout": True,
+                    }, recovered
+            time.sleep(0.25)
+        detail = str(last_read_error or uncertain_error or "unknown timeout")
+        raise AgentMemoryError(f"Obsidian write outcome could not be verified after timeout: {detail}")
+    if not result.get("ok"):
+        code = result.get("code", "UNKNOWN")
+        if code == "STALE_WRITE":
+            raise AgentMemoryError(
+                f"stale note: expected {expected_hash}, current {result.get('current_hash', 'unknown')}"
+            )
+        raise AgentMemoryError(f"Obsidian write failed: {code}")
+    verified = client.get_note(path)
+    if not verified.exists or verified.file_hash != hash_text(proposed):
+        raise AgentMemoryError("post-write verification failed")
+    return result, verified
+
+
+def git_status_lines(info: ProjectInfo) -> list[str]:
+    if not info.git_root:
+        return []
+    output = git_output(Path(info.git_root), "status", "--short")
+    return output.splitlines() if output else []
+
+
+def project_freshness_rows(client: ObsidianClient, info: ProjectInfo) -> list[dict[str, str]]:
+    prefix = info.project_folder + "/"
+    rows: list[dict[str, str]] = []
+    cache: dict[tuple[str, ...], tuple[str, list[str]]] = {}
+    for row in client.base_rows():
+        path = row.get("path")
+        if not isinstance(path, str) or not path.startswith(prefix) or not path.lower().endswith(".md"):
+            continue
+        snapshot = client.get_note(path)
+        if not snapshot.exists:
+            continue
+        freshness = note_freshness(snapshot, info, cache)
+        rows.append({"path": path, "freshness": freshness.status, "detail": freshness.detail})
+    return rows
+
+
+def command_closeout(args: argparse.Namespace) -> int:
+    config = load_config()
+    client = ObsidianClient(config)
+    info = project_info(args.cwd, config)
+    changed = git_status_lines(info)
+    freshness_rows = project_freshness_rows(client, info)
+    print("# Agent Memory Closeout")
+    print(f"project_id: {info.project_id}")
+    print(f"project_folder: {info.project_folder}")
+    print(f"repository_changes: {len(changed)}")
+    for line in changed:
+        print(f"- {line}")
+    print(f"project_memory_notes: {len(freshness_rows)}")
+    for row in freshness_rows:
+        print(f"- {row['freshness']}: {row['path']} — {row['detail']}")
+    if not args.manifest:
+        print("manifest: not provided")
+        print("Inspect durable changes, then provide a manifest or an explicit no_memory_reason.")
+        return 0
+
+    manifest = load_closeout_manifest(args.manifest)
+    changes = manifest.get("changes", [])
+    if not changes:
+        print(f"no durable memory: {str(manifest['no_memory_reason']).strip()}")
+        print("written: false")
+        return 0
+    timestamp = utc_now()
+    prepared = [prepare_closeout_change(config, client, info, change, timestamp) for change in changes]
+    paths = [item.path for item in prepared]
+    if len(paths) != len(set(paths)):
+        duplicate = next(path for index, path in enumerate(paths) if path in paths[:index])
+        raise AgentMemoryError(f"duplicate closeout target: {duplicate}")
+    for item in prepared:
+        print(f"\n## {item.lane}: {item.path}")
+        print("```diff")
+        print(unified_diff(item.current.content if item.current.exists else "", item.content, item.path).rstrip())
+        print("```")
+    if not args.apply:
+        print("\nwritten: false")
+        print("Re-run with --apply for evidence-qualified automatic closeout writes.")
+        return 0
+
+    created = 0
+    updated = 0
+    candidates = 0
+    skipped = 0
+    failed = 0
+    failure_target = ""
+
+    def print_summary() -> None:
+        print("\n# Closeout Summary")
+        print(f"created: {created}")
+        print(f"updated: {updated}")
+        print(f"inbox_candidates: {candidates}")
+        print(f"skipped: {skipped}")
+        print(f"failed: {failed}")
+        if failure_target:
+            print(f"failure_target: {failure_target}")
+
+    try:
+        for item in prepared:
+            if item.current.exists and item.current.content == item.content:
+                skipped += 1
+                continue
+            failure_target = item.path
+            result, verified = apply_note_content(
+                client,
+                item.path,
+                item.content,
+                item.current.file_hash if item.current.exists else None,
+            )
+            if result.get("created"):
+                created += 1
+            else:
+                updated += 1
+            if item.lane == "inbox":
+                candidates += 1
+            if str(verified.properties.get("managed_by", "")) != "agent-memory":
+                raise AgentMemoryError(f"post-write managed Properties verification failed: {item.path}")
+            failure_target = ""
+    except AgentMemoryError:
+        failed = 1
+        print_summary()
+        raise
+    print_summary()
+    return 0
 
 
 def command_init(args: argparse.Namespace) -> int:
@@ -679,6 +1192,8 @@ def command_context(args: argparse.Namespace) -> int:
     used = sum(len(section) for section in sections)
     found = 0
     seen: set[str] = set()
+    warnings: list[str] = []
+    freshness_cache: dict[tuple[str, ...], tuple[str, list[str]]] = {}
     for scope, path in scope_paths(config, info, "all"):
         for note_path in client.search_paths(AUTOLOAD_QUERY, path, 50):
             if note_path in seen:
@@ -687,12 +1202,19 @@ def command_context(args: argparse.Namespace) -> int:
             snapshot = client.get_note(note_path)
             if not snapshot.exists or not note_visible(snapshot):
                 continue
+            freshness = note_freshness(snapshot, info, freshness_cache)
+            if scope == "project" and not freshness.autoload_allowed:
+                warnings.append(f"- `{note_path}`: {freshness.status} — {freshness.detail}")
+                continue
             remaining = budget - used
             if remaining < 180:
                 break
             properties = snapshot.properties
             title = str(properties.get("title") or PurePosixPath(note_path).stem)
-            note_header = f"\n### [{scope}] {title}\nSource: `{note_path}`\n"
+            freshness_line = f"Freshness: `{freshness.status}`\n" if scope == "project" else ""
+            if scope == "project" and freshness.status in {"review-required", "drift"}:
+                freshness_line += f"Warning: {freshness.detail}\n"
+            note_header = f"\n### [{scope}] {title}\nSource: `{note_path}`\n{freshness_line}"
             wrapped = wrap_memory_data(
                 clip_text(snapshot.content, min(4_000, max(0, remaining - len(note_header) - 120))),
                 scope=scope,
@@ -703,6 +1225,8 @@ def command_context(args: argparse.Namespace) -> int:
             sections.append(rendered)
             used += len(rendered)
             found += 1
+    if warnings:
+        sections.append("\n## Freshness warnings\n" + "\n".join(warnings))
     if not found:
         sections.append("\nNo autoloaded notes found. Use search or open Memory.base for targeted retrieval.")
     print("".join(sections))
@@ -755,6 +1279,9 @@ def command_search(args: argparse.Namespace) -> int:
         snippet = "\n".join(matches) or clip_text(snapshot.content, 600)
         print(f"\n## [{scope}] {title}")
         print(f"Source: `{snapshot.path}`")
+        if scope == "project":
+            freshness = note_freshness(snapshot, info)
+            print(f"Freshness: `{freshness.status}` — {freshness.detail}")
         print(
             wrap_memory_data(
                 clip_text(snippet, 800),
@@ -856,26 +1383,7 @@ def command_write(args: argparse.Namespace) -> int:
         raise AgentMemoryError("--expected-hash is required with --apply for an existing note")
     if not current.exists and args.expected_hash:
         raise AgentMemoryError("--expected-hash was supplied but the note does not exist")
-    descriptor, temp_name = tempfile.mkstemp(prefix="agent-memory-", suffix=".md")
-    payload = Path(temp_name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(proposed)
-        os.chmod(payload, 0o600)
-        result = client.apply_write(path, payload, args.expected_hash)
-    finally:
-        payload.unlink(missing_ok=True)
-    if not result.get("ok"):
-        code = result.get("code", "UNKNOWN")
-        if code == "STALE_WRITE":
-            raise AgentMemoryError(
-                f"stale note: expected {args.expected_hash}, current {result.get('current_hash', 'unknown')}"
-            )
-        raise AgentMemoryError(f"Obsidian write failed: {code}")
-    verified = client.get_note(path)
-    expected = hash_text(proposed)
-    if not verified.exists or verified.file_hash != expected:
-        raise AgentMemoryError("post-write verification failed")
+    result, verified = apply_note_content(client, path, proposed, args.expected_hash)
     print(f"written: {path}")
     print(f"created: {'true' if result.get('created') else 'false'}")
     print(f"file_hash: {verified.file_hash}")
@@ -1001,6 +1509,15 @@ def build_parser() -> argparse.ArgumentParser:
     write.add_argument("--apply", action="store_true")
     write.add_argument("--open", action="store_true")
     write.set_defaults(func=command_write)
+
+    closeout = commands.add_parser(
+        "closeout",
+        help="Audit project freshness or preview/apply evidence-qualified automatic memory",
+    )
+    add_common_cwd(closeout)
+    closeout.add_argument("--manifest", help="JSON closeout manifest, or - for stdin")
+    closeout.add_argument("--apply", action="store_true")
+    closeout.set_defaults(func=command_closeout)
 
     open_command = commands.add_parser("open", help="Open one memory-root-relative note in Obsidian")
     open_command.add_argument("path")
