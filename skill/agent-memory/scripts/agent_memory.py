@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import difflib
+import errno
 import hashlib
 import html
 import io
@@ -13,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -23,7 +25,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 PROTOCOL_VERSION = 1
 MANAGED_NOTE_SCHEMA_VERSION = 1
 CLOSEOUT_MANIFEST_SCHEMA_VERSION = 1
@@ -565,6 +567,133 @@ def parse_json_list(text: str, label: str) -> list[Any]:
     return data
 
 
+def obsidian_process_status() -> str:
+    try:
+        probe = subprocess.run(
+            ["pgrep", "-x", "Obsidian"],
+            capture_output=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    if probe.returncode == 0:
+        return "running"
+    if probe.returncode == 1:
+        return "not-running"
+    return "unknown"
+
+
+def probe_obsidian_socket(path: Path) -> tuple[str, Optional[int]]:
+    try:
+        if not path.exists():
+            return "missing", None
+        if not path.is_socket():
+            return "invalid", None
+    except OSError as error:
+        return "unavailable", error.errno
+    if not hasattr(socket, "AF_UNIX"):
+        return "unsupported", None
+
+    try:
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    except OSError as error:
+        if error.errno in {errno.EACCES, errno.EPERM}:
+            return "permission-denied", error.errno
+        return "unavailable", error.errno
+    try:
+        probe.settimeout(1)
+        probe.connect(str(path))
+    except TimeoutError:
+        return "timed-out", errno.ETIMEDOUT
+    except OSError as error:
+        if error.errno in {errno.EACCES, errno.EPERM}:
+            return "permission-denied", error.errno
+        if error.errno in {errno.ECONNREFUSED, errno.ECONNRESET}:
+            return "refused", error.errno
+        if error.errno == errno.ENOENT:
+            return "missing", error.errno
+        if error.errno == errno.ENOTSOCK:
+            return "invalid", error.errno
+        return "unavailable", error.errno
+    finally:
+        probe.close()
+    return "connected", None
+
+
+def diagnose_unreachable_obsidian() -> dict[str, Any]:
+    home_socket = Path.home() / ".obsidian-cli.sock"
+    socket_state, socket_errno = probe_obsidian_socket(home_socket)
+    process_status = obsidian_process_status() if socket_state == "missing" else "not-checked"
+    required_capability: Optional[dict[str, str]] = None
+
+    if socket_state == "permission-denied":
+        kind = "unix_socket_permission_denied"
+        action = "grant_unix_socket_access"
+        required_capability = {"type": "unix_socket_connect", "path": str(home_socket)}
+        message = (
+            f"the current runtime denied access to the official Obsidian CLI socket {home_socket}. "
+            "Grant this process connect permission for that exact local Unix socket, then retry once. "
+            "Do not enable broad network access unless the runtime has no narrower mechanism and the "
+            "user explicitly accepts that tradeoff."
+        )
+    elif socket_state == "refused":
+        kind = "unix_socket_stale"
+        action = "restart_obsidian_once"
+        message = (
+            f"the official Obsidian CLI socket {home_socket} exists but refused a connection. "
+            "Restart Obsidian Desktop once to recreate the socket, then retry once."
+        )
+    elif socket_state == "missing" and process_status == "running":
+        kind = "unix_socket_missing"
+        action = "enable_cli_and_restart_obsidian"
+        message = (
+            f"Obsidian is running but its official CLI socket {home_socket} is missing. "
+            "Enable Command line interface in Obsidian 1.12.7+ and restart Obsidian once."
+        )
+    elif socket_state == "missing":
+        kind = "obsidian_not_running_or_cli_disabled"
+        action = "start_obsidian_and_enable_cli"
+        message = (
+            f"the official Obsidian CLI socket {home_socket} is missing. Start Obsidian Desktop, "
+            "enable Command line interface, and retry once."
+        )
+    elif socket_state == "connected":
+        kind = "cli_failed_after_socket_connect"
+        action = "verify_cli_version_and_restart_obsidian_once"
+        message = (
+            f"the official Obsidian CLI socket {home_socket} accepts connections, but the CLI still "
+            "failed. Verify the installed CLI and Obsidian versions, restart Obsidian once, and retry."
+        )
+    elif socket_state == "invalid":
+        kind = "unix_socket_invalid"
+        action = "restart_obsidian_once"
+        message = (
+            f"the expected official Obsidian CLI socket path {home_socket} is not a Unix socket. "
+            "Restart Obsidian once to recreate it, then retry once."
+        )
+    else:
+        kind = "unix_socket_unavailable"
+        action = "inspect_runtime_and_cli"
+        message = (
+            f"the official Obsidian CLI socket {home_socket} could not be verified "
+            f"(state={socket_state}, errno={socket_errno}). Inspect the runtime sandbox and CLI setup."
+        )
+
+    return {
+        "kind": kind,
+        "message": message,
+        "socket_path": str(home_socket),
+        "socket_state": socket_state,
+        "socket_errno": socket_errno,
+        "process_status": process_status,
+        "required_capability": required_capability,
+        "recommended_action": action,
+        "retry_once": True,
+        "direct_vault_fallback_allowed": False,
+    }
+
+
 class ObsidianClient:
     def __init__(self, config: Config, command: Optional[str] = None) -> None:
         self.config = config
@@ -598,7 +727,18 @@ class ObsidianClient:
         command_result = CommandResult(result.returncode, result.stdout, result.stderr)
         if result.returncode not in allowed_codes:
             detail = (result.stderr or result.stdout).strip() or f"exit {result.returncode}"
-            raise AgentMemoryError(f"Obsidian CLI {command} failed: {detail}", code="OBSIDIAN_ERROR", recoverable=True)
+            message = f"Obsidian CLI {command} failed: {detail}"
+            data: dict[str, Any] = {}
+            if "unable to find obsidian" in detail.lower():
+                diagnosis = diagnose_unreachable_obsidian()
+                message = f"{message}; diagnosis: {diagnosis['message']}"
+                data["diagnosis"] = diagnosis
+            raise AgentMemoryError(
+                message,
+                code="OBSIDIAN_ERROR",
+                recoverable=True,
+                data=data,
+            )
         return command_result
 
     def eval_json(self, code: str, timeout: int = 60) -> dict[str, Any]:
@@ -1843,14 +1983,10 @@ def command_doctor(args: argparse.Namespace) -> int:
     checks: list[str] = []
     warnings: list[str] = []
     errors: list[str] = []
-    try:
-        checks.append(f"official Obsidian CLI: {client.version()}")
-        vault_path = client.vault_path()
-        checks.append(f"Vault resolved: {config.vault} -> {vault_path}")
-    except AgentMemoryError as error:
-        errors.append(str(error))
-        vault_path = ""
-    kind = client.path_kind(config.memory_folder) if not errors else "missing"
+    checks.append(f"official Obsidian CLI: {client.version()}")
+    vault_path = client.vault_path()
+    checks.append(f"Vault resolved: {config.vault} -> {vault_path}")
+    kind = client.path_kind(config.memory_folder)
     if kind == "folder":
         checks.append(f"memory folder exists: {config.memory_folder}")
     else:

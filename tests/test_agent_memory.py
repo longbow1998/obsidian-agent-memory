@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import importlib.util
 import io
 import json
@@ -156,7 +157,7 @@ class AgentMemoryTests(unittest.TestCase):
     def test_version(self) -> None:
         result = subprocess.run([sys.executable, str(SCRIPT), "--version"], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.strip(), "agent-memory 0.4.0")
+        self.assertEqual(result.stdout.strip(), "agent-memory 0.4.1")
 
     def test_complete_environment_pair_overrides_legacy_config(self) -> None:
         config = self.base / "config.json"
@@ -222,6 +223,123 @@ class AgentMemoryTests(unittest.TestCase):
             client = agent_memory.ObsidianClient(self.config, command=str(fake))
             with self.subTest(output=output), self.assertRaisesRegex(agent_memory.AgentMemoryError, message):
                 client.eval_json("ignored")
+
+    def test_connection_diagnosis_distinguishes_permission_stale_and_connected(self) -> None:
+        socket_path = self.base / ".obsidian-cli.sock"
+        socket_path.touch()
+        cases = (
+            (
+                PermissionError(errno.EPERM, "Operation not permitted"),
+                "unix_socket_permission_denied",
+                "grant_unix_socket_access",
+            ),
+            (
+                ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused"),
+                "unix_socket_stale",
+                "restart_obsidian_once",
+            ),
+            (
+                None,
+                "cli_failed_after_socket_connect",
+                "verify_cli_version_and_restart_obsidian_once",
+            ),
+        )
+        for connect_error, kind, action in cases:
+            probe = mock.Mock()
+            probe.connect.side_effect = connect_error
+            with (
+                self.subTest(kind=kind),
+                mock.patch.object(Path, "home", return_value=self.base),
+                mock.patch.object(Path, "is_socket", return_value=True),
+                mock.patch.object(agent_memory.socket, "socket", return_value=probe),
+                mock.patch.object(agent_memory, "obsidian_process_status", return_value="unknown"),
+            ):
+                diagnosis = agent_memory.diagnose_unreachable_obsidian()
+            self.assertEqual(diagnosis["kind"], kind)
+            self.assertEqual(diagnosis["recommended_action"], action)
+            self.assertEqual(diagnosis["socket_path"], str(socket_path))
+            self.assertFalse(diagnosis["direct_vault_fallback_allowed"])
+            if kind == "unix_socket_permission_denied":
+                self.assertEqual(
+                    diagnosis["required_capability"],
+                    {"type": "unix_socket_connect", "path": str(socket_path)},
+                )
+
+    def test_connection_diagnosis_distinguishes_missing_and_invalid_socket(self) -> None:
+        with (
+            mock.patch.object(Path, "home", return_value=self.base),
+            mock.patch.object(agent_memory, "obsidian_process_status", return_value="running"),
+        ):
+            missing_while_running = agent_memory.diagnose_unreachable_obsidian()
+        self.assertEqual(missing_while_running["kind"], "unix_socket_missing")
+        self.assertEqual(
+            missing_while_running["recommended_action"],
+            "enable_cli_and_restart_obsidian",
+        )
+
+        with (
+            mock.patch.object(Path, "home", return_value=self.base),
+            mock.patch.object(agent_memory, "obsidian_process_status", return_value="not-running"),
+        ):
+            missing_without_process = agent_memory.diagnose_unreachable_obsidian()
+        self.assertEqual(
+            missing_without_process["kind"],
+            "obsidian_not_running_or_cli_disabled",
+        )
+
+        socket_path = self.base / ".obsidian-cli.sock"
+        socket_path.touch()
+        with (
+            mock.patch.object(Path, "home", return_value=self.base),
+            mock.patch.object(agent_memory, "obsidian_process_status", return_value="unknown"),
+        ):
+            invalid = agent_memory.diagnose_unreachable_obsidian()
+        self.assertEqual(invalid["kind"], "unix_socket_invalid")
+        self.assertEqual(invalid["socket_state"], "invalid")
+
+    def test_connection_diagnosis_handles_blocked_socket_creation(self) -> None:
+        socket_path = self.base / ".obsidian-cli.sock"
+        socket_path.touch()
+        with (
+            mock.patch.object(Path, "home", return_value=self.base),
+            mock.patch.object(Path, "is_socket", return_value=True),
+            mock.patch.object(
+                agent_memory.socket,
+                "socket",
+                side_effect=PermissionError(errno.EPERM, "Operation not permitted"),
+            ),
+            mock.patch.object(agent_memory, "obsidian_process_status", return_value="unknown"),
+        ):
+            diagnosis = agent_memory.diagnose_unreachable_obsidian()
+        self.assertEqual(diagnosis["kind"], "unix_socket_permission_denied")
+        self.assertEqual(diagnosis["socket_errno"], errno.EPERM)
+
+    def test_cli_connection_failure_preserves_machine_readable_diagnosis(self) -> None:
+        fake = self.base / "fake-obsidian-unavailable"
+        fake.write_text(
+            "#!/bin/sh\nprintf '%s\\n' 'The CLI is unable to find Obsidian. Please make sure Obsidian is running and try again.' >&2\nexit 1\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        diagnosis = {
+            "kind": "unix_socket_permission_denied",
+            "message": "runtime denied the socket",
+            "socket_path": "/tmp/obsidian.sock",
+            "required_capability": {
+                "type": "unix_socket_connect",
+                "path": "/tmp/obsidian.sock",
+            },
+        }
+        client = agent_memory.ObsidianClient(self.config, command=str(fake))
+        with (
+            mock.patch.object(agent_memory, "diagnose_unreachable_obsidian", return_value=diagnosis),
+            self.assertRaises(agent_memory.AgentMemoryError) as raised,
+        ):
+            client.version()
+        self.assertEqual(raised.exception.code, "OBSIDIAN_ERROR")
+        self.assertTrue(raised.exception.recoverable)
+        self.assertEqual(raised.exception.data, {"diagnosis": diagnosis})
+        self.assertIn("runtime denied the socket", str(raised.exception))
 
     def test_native_no_match_text_normalizes_to_empty_json_list(self) -> None:
         self.assertEqual(agent_memory.parse_json_list("No matches found.\n", "search"), [])
@@ -1139,6 +1257,52 @@ class AgentMemoryTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("official Obsidian CLI", output)
         self.assertIn("Memory.base is missing", output)
+
+    def test_doctor_stops_after_first_connection_failure_and_preserves_diagnosis(self) -> None:
+        diagnosis = {
+            "kind": "unix_socket_permission_denied",
+            "required_capability": {
+                "type": "unix_socket_connect",
+                "path": "/tmp/obsidian.sock",
+            },
+        }
+
+        class FailingClient:
+            def __init__(self) -> None:
+                self.calls: list[str] = []
+
+            def version(self) -> str:
+                self.calls.append("version")
+                raise agent_memory.AgentMemoryError(
+                    "runtime denied the socket",
+                    code="OBSIDIAN_ERROR",
+                    recoverable=True,
+                    data={"diagnosis": diagnosis},
+                )
+
+            def __getattr__(self, name: str) -> object:
+                raise AssertionError(f"doctor retried through {name}")
+
+        client = FailingClient()
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(
+                sys,
+                "argv",
+                ["agent-memory", "doctor", "--cwd", str(self.project), "--json"],
+            ),
+            mock.patch.object(agent_memory, "load_config", return_value=self.config),
+            mock.patch.object(agent_memory, "ObsidianClient", return_value=client),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = agent_memory.main()
+        self.assertEqual((code, stderr.getvalue()), (2, ""))
+        envelope = json.loads(stdout.getvalue())
+        self.assertEqual(envelope["code"], "OBSIDIAN_ERROR")
+        self.assertEqual(envelope["data"], {"diagnosis": diagnosis})
+        self.assertEqual(client.calls, ["version"])
 
 
 if __name__ == "__main__":
