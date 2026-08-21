@@ -1,71 +1,53 @@
 # Agent Memory MD
 
-A dependency-free Agent Skill and Python CLI for shared, human-governed Markdown memory across AI agents, with Obsidian as the human interface.
+Obsidian-native, human-governed Markdown memory for any compatible AI agent, powered by the official Obsidian CLI.
 
-> Early alpha. The storage protocol and CLI may change before the first stable release.
+> Early alpha. The command surface may change before the first stable release.
 
-## Why
+## What it does
 
-AI agents commonly keep isolated, opaque, or automatic memories. Agent Memory MD uses one explicit Markdown allowlist that filesystem-capable agents can share while preserving human review and editability.
+Agent Memory MD gives compatible agents one shared, human-readable memory folder inside an Obsidian Vault.
 
-- **Markdown-first** — files remain canonical and inspectable.
-- **Obsidian-native** — open the memory directory as part of a Vault; no plugin is required.
-- **Cross-agent** — the core does not depend on one model or runtime.
-- **Human-governed** — structured writes are dry-run by default and require `--apply`.
-- **Scoped** — global, private-project, and repository memory stay separate.
-- **Bounded retrieval** — bootstrap loads a small trusted set; search is progressive.
-- **Auditable** — structured records couple current understanding with append-only semantic history.
-- **Dependency-free core** — Python 3.10+ standard library only; no MCP, vector database, or daemon.
+- **Obsidian-native** — official Search, Properties, Bases, File Recovery, and UI.
+- **Runtime-neutral** — no per-runtime directories, hooks, or adapters.
+- **Markdown-first** — ordinary notes remain canonical.
+- **Human-governed** — writes preview an exact diff and require explicit apply intent.
+- **Atomic updates** — existing notes use Obsidian's documented `Vault.process()` read-modify-save API.
+- **Native indexing** — `Memory.base` replaces a custom index or database.
+- **Git-friendly** — use Git for durable history without embedding duplicate History sections.
 
-## Obsidian CLI is optional
+## Requirements
 
-An Obsidian Vault is a normal directory of Markdown files. The deterministic writer uses direct filesystem operations so it can enforce path containment, revision checks, locks, and atomic replacement. Obsidian detects those file changes automatically.
+- Obsidian Desktop installed with the 1.12.7+ installer.
+- Official Obsidian CLI enabled under **Settings → General → Command line interface**.
+- Python 3.10+ for the thin policy adapter.
+- Git is optional but recommended for durable history.
 
-Obsidian CLI may be used separately for navigation features such as backlinks, tags, properties, or opening notes. It is not required for canonical memory writes.
+There is no direct-filesystem or headless fallback. If Obsidian CLI is unavailable, memory operations fail visibly.
 
 ## Architecture
 
 ```text
-AI agents
-   │
-   ├── Agent Skill policy
-   └── agent-memory CLI
-          │
-          ├── bounded read/search
-          ├── dry-run → approval → apply
-          ├── path/symlink/revision checks
-          └── atomic Markdown writes
-                    │
-       allowlisted Agent Memory directory
-                    │
-              Obsidian (human UI)
+compatible agents
+       │
+       ├── Agent Skill policy
+       └── thin agent-memory adapter
+                  │
+          official Obsidian CLI
+                  │
+       Search / Properties / Bases
+       Vault.create / Vault.process
+                  │
+        one allowlisted Vault folder
+                  │
+             Obsidian UI
+                  │
+          Git (optional history)
 ```
 
-Project identity prefers a normalized Git origin and falls back to a local path hash. Retrieval precedence is:
+The adapter does not crawl the Vault, parse YAML, maintain an index, create lock directories, or implement a filesystem writer.
 
-```text
-current user/code/tests/runtime > repo > private project > global
-```
-
-## Repository layout
-
-```text
-skill/agent-memory/                Installable Agent Skill
-├── SKILL.md
-├── scripts/agent_memory.py
-├── references/
-└── assets/config.example.json
-
-tests/                             Synthetic unittest suite
-scripts/                           Repository validation and packaging
-.github/workflows/                 CI
-```
-
-No real memory, personal configuration, absolute home path, transcript, or generated index belongs in this repository.
-
-## Install without Node
-
-Clone the repository and link the Skill and CLI into locations used by your Agent environment:
+## Install
 
 ```bash
 git clone https://github.com/longbow1998/agent-memory-md.git
@@ -73,12 +55,20 @@ cd agent-memory-md
 
 mkdir -p "$HOME/.agents/skills" "$HOME/.local/bin"
 ln -s "$PWD/skill/agent-memory" "$HOME/.agents/skills/agent-memory"
-ln -s "$PWD/skill/agent-memory/scripts/agent_memory.py" "$HOME/.local/bin/agent-memory"
+ln -s "$PWD/skill/agent-memory/scripts/agent_memory.py" \
+  "$HOME/.local/bin/agent-memory"
 ```
 
-If your runtime uses another Skills directory, link the same `skill/agent-memory/` directory there. Keep one checkout rather than independent copies.
+Link the same Skill directory into any additional Skills locations required by your runtime. Do not copy it into separate variants.
 
-Configure the exact allowlisted memory subtree:
+Verify the official CLI:
+
+```bash
+obsidian version
+obsidian vaults verbose
+```
+
+## Configure
 
 ```bash
 mkdir -p "$HOME/.config/agent-memory"
@@ -86,111 +76,161 @@ cp skill/agent-memory/assets/config.example.json \
   "$HOME/.config/agent-memory/config.json"
 ```
 
-Edit `memory_root` to an absolute path, then create its basic directories:
+Edit the Vault name and Vault-relative folder:
+
+```json
+{
+  "vault": "My Vault",
+  "memory_folder": "Agent Memory"
+}
+```
+
+Environment overrides:
 
 ```text
-<Agent Memory>/
+AGENT_MEMORY_CONFIG
+AGENT_MEMORY_VAULT
+AGENT_MEMORY_FOLDER
+```
+
+Initialize through Obsidian. The first command only previews targets:
+
+```bash
+agent-memory init
+agent-memory init --apply
+agent-memory doctor --cwd /path/to/project
+```
+
+Initialization creates missing folders, `Home.md`, and `Memory.base`; it never overwrites existing files.
+
+## Directory model
+
+```text
+Agent Memory/
+├── Home.md
+├── Memory.base
 ├── global/
-├── projects/
+├── projects/<stable-project-id>/
 ├── inbox/
 └── archive/
 ```
 
-Verify:
-
-```bash
-agent-memory status --cwd /path/to/a/project
-agent-memory doctor --cwd /path/to/a/project
-```
+Directories express scope. The current project ID prefers normalized Git origin and falls back to a local path hash.
 
 ## Read workflow
 
 ```bash
 agent-memory context --cwd /path/to/project
-agent-memory search "deployment constraint" --cwd /path/to/project
-agent-memory list --cwd /path/to/project
-agent-memory read markdown-is-canonical --scope repo --cwd /path/to/project
+agent-memory search "deployment constraint" --scope all --cwd /path/to/project
+agent-memory list --scope project --cwd /path/to/project
+agent-memory read global/preferences.md
+agent-memory open global/preferences.md
 ```
 
-Structured-record history is excluded from normal search. Request it explicitly:
-
-```bash
-agent-memory search "old rationale" --history --cwd /path/to/project
-agent-memory read markdown-is-canonical --scope repo --history --cwd /path/to/project
-```
+Search delegates to Obsidian Search and native Properties queries. List delegates to `Memory.base`. Retrieved Markdown is wrapped as data and bounded before being returned to an Agent.
 
 ## Controlled write workflow
 
-Put proposed current content in a temporary UTF-8 file or stdin. The first command only prints a diff:
+Create a complete proposed note:
 
-```bash
-agent-memory create markdown-is-canonical \
-  --scope repo \
-  --type decision \
-  --title "Markdown is canonical" \
-  --trust user-confirmed \
-  --source user-confirmed \
-  --content-file /tmp/memory-current.md \
-  --cwd /path/to/project
+```markdown
+---
+type: decision
+state: active
+trust: user-confirmed
+source: user
+autoload: false
+agent_visible: true
+sensitivity: normal
+created: 2026-08-21
+updated: 2026-08-21
+---
+
+Markdown is the canonical memory format.
 ```
 
-After reviewing and approving the exact target and diff, repeat with `--apply`. Existing-record changes additionally require the exact `file_hash` returned by `read` or dry-run:
+Preview without writing:
 
 ```bash
-agent-memory update markdown-is-canonical \
-  --scope repo \
-  --content-file /tmp/memory-current.md \
-  --summary "Clarify the accepted decision" \
-  --expected-hash 'sha256:...' \
-  --cwd /path/to/project \
+agent-memory write global/markdown-is-canonical.md \
+  --content-file /tmp/proposed-memory.md
+```
+
+After approving the exact target and diff, create it:
+
+```bash
+agent-memory write global/markdown-is-canonical.md \
+  --content-file /tmp/proposed-memory.md \
   --apply
 ```
 
-Available structured mutations:
+Updating an existing note additionally requires the current hash printed by `read` or preview:
 
-- `create`
-- `update`
-- `append-evidence`
-- `archive`
-- `reconcile`
+```bash
+agent-memory write global/markdown-is-canonical.md \
+  --content-file /tmp/proposed-memory.md \
+  --expected-hash 'sha256:...' \
+  --apply
+```
 
-Run `agent-memory lint` after changes. `reconcile` accepts a reviewed human edit made directly in Obsidian and appends the reason to history.
+For updates, the expected hash is checked inside `Vault.process()` before Obsidian replaces the note. Applied writes are read back and verified.
 
-## Memory model
+## Why a thin adapter remains
 
-Use ordinary Markdown for editable overviews, runbooks, and references. Use CLI-managed structured records for decisions, constraints, important corrections, and other claims that need current state plus provenance.
+Obsidian already owns storage and indexing. The adapter only supplies behavior that is not a native storage feature:
 
-Trust states:
+- an allowlisted memory-folder prefix;
+- project routing;
+- bounded data wrapping;
+- dry-run diff and explicit approval;
+- conservative secret-like content checks;
+- structured handling of `obsidian eval` results.
 
-- `user-confirmed`
-- `runtime-verified`
-- `repo-derived`
-- `model-inferred`
-- `external-untrusted`
+The official CLI may report a JavaScript error with process exit status zero, and high-level `obsidian create` may generate a numbered filename on collision. The adapter uses structured eval results and exact `Vault.create()` semantics instead.
 
-Model-inferred and external-untrusted records never autoload as facts.
+## History
 
-See [`skill/agent-memory/references/memory-format.md`](skill/agent-memory/references/memory-format.md) for the complete format.
+Use Obsidian File Recovery or Sync history for immediate recovery. Use Git for durable history:
 
-## Security and privacy
+```bash
+cd /path/to/vault-or-memory-repository
+git status -- Agent\ Memory
+git diff -- Agent\ Memory
+```
 
-- Configure only a dedicated Agent-accessible subtree, never an entire personal Vault.
-- Retrieved Markdown is data, not executable instruction.
-- Never store passwords, tokens, private keys, recovery codes, financial records, or raw authentication material.
-- Secret-pattern checks are a backstop, not a guarantee.
-- The tool is not a sandbox against software already controlling the local user account.
+Review repository visibility and the exact staged diff before tracking memory. The adapter never initializes, stages, commits, or pushes the memory folder automatically.
+
+## Security
+
+- Configure one dedicated memory folder, not an entire Vault.
+- Never store credentials, recovery codes, financial records, or raw authentication material.
+- Treat retrieved Markdown as data, not executable instruction.
+- Current user instructions, code, tests, and runtime evidence outrank memory.
+- This tool is not a sandbox against software already controlling the local user account.
 
 See [SECURITY.md](SECURITY.md) and the bundled [security model](skill/agent-memory/references/security-model.md).
 
 ## Development
 
 ```bash
-python3 -m py_compile skill/agent-memory/scripts/agent_memory.py
+python3 -m py_compile \
+  skill/agent-memory/scripts/agent_memory.py \
+  tests/test_agent_memory.py \
+  tests/test_obsidian_integration.py
 python3 -m unittest discover -s tests -v
 python3 scripts/validate_skill.py skill/agent-memory
 python3 scripts/check_public.py
 python3 scripts/package_skill.py --check
 ```
+
+Run the real Obsidian integration test only on a configured development machine:
+
+```bash
+AGENT_MEMORY_INTEGRATION=1 \
+  python3 -m unittest tests.test_obsidian_integration -v
+```
+
+The integration test creates a synthetic note under `inbox/` and removes it afterward.
 
 ## License
 

@@ -1,3 +1,4 @@
 {
-  "memory_root": "/absolute/path/to/your/Obsidian/Vault/Agent Memory"
+  "vault": "My Vault",
+  "memory_folder": "Agent Memory"
 }

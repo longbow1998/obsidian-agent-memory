@@ -1,24 +1,33 @@
 # Contributing
 
-Contributions should preserve the project's small, local-first security boundary.
+Contributions should preserve the small Obsidian-native boundary.
 
 ## Requirements
 
-- Python 3.10+ standard library only in the core.
-- No MCP, vector database, daemon, telemetry, automatic transcript capture, or silent memory write.
-- Keep Markdown canonical and every derived artifact disposable.
-- Keep `SKILL.md` concise and move detail to one-level references.
-- Add synthetic tests for behavior changes, especially negative and boundary cases.
-- Never commit real memory, credentials, private paths, transcripts, databases, caches, or generated indexes.
+- Obsidian Desktop and official Obsidian CLI are the only canonical Vault backend.
+- Python 3.10+ standard library only for the thin adapter.
+- Delegate search, Properties, Bases, reads, creation, and atomic updates to official Obsidian capabilities.
+- Do not reintroduce Vault crawling, a YAML parser, lock directories, a filesystem writer, in-file revisions, duplicate History, MCP, databases, daemons, telemetry, or silent persistence.
+- Keep runtime integration generic; do not add per-runtime adapters or directories.
+- Add synthetic tests for behavior changes and real integration coverage for Obsidian API changes.
+- Never commit real memory, credentials, private paths, transcripts, caches, or generated indexes.
 
-## Before opening a change
+## Verification
 
 ```bash
-python3 -m py_compile skill/agent-memory/scripts/agent_memory.py
+python3 -m py_compile \
+  skill/agent-memory/scripts/agent_memory.py \
+  tests/test_agent_memory.py \
+  tests/test_obsidian_integration.py
 python3 -m unittest discover -s tests -v
 python3 scripts/validate_skill.py skill/agent-memory
 python3 scripts/check_public.py
 python3 scripts/package_skill.py --check
 ```
 
-For security-sensitive changes, include tests proving both the accepted path and the rejected path.
+On a configured development machine, also run:
+
+```bash
+AGENT_MEMORY_INTEGRATION=1 \
+  python3 -m unittest tests.test_obsidian_integration -v
+```

@@ -1,55 +1,53 @@
 # Security model
 
-## Security goals
+## Required boundary
 
-- Restrict automatic retrieval to one configured Markdown memory root plus the current repository's `AGENTS.md` and `docs/agent-memory/` hierarchy.
-- Keep current project, private project, and global scopes separate.
-- Prevent supported write commands from escaping their approved roots.
-- Require explicit apply intent and content-bound concurrency checks.
-- Treat retrieved Markdown as data rather than executable Agent instructions.
-- Avoid persisting known credential-shaped material.
-- Keep every derived result reproducible from canonical Markdown.
+Obsidian Desktop and the official Obsidian CLI are required. The adapter has no direct-write or headless fallback.
 
-## Boundaries
+Configuration names one Vault and one Vault-relative memory folder. Automatic retrieval is restricted to `global/` and the current project folder inside that prefix. The surrounding Vault is not Agent memory.
 
-The configured memory root is an allowlist, not the whole Obsidian Vault. Never discover it by scanning a home directory or Obsidian configuration. The user must configure the exact accessible subtree.
+This is a policy boundary, not a sandbox against an Agent or program already able to execute arbitrary commands as the local user.
 
-Repository reads are limited to the resolved Git hierarchy. Repository writes are limited to `docs/agent-memory/records/`.
+## Native write guarantees
 
-The configured root itself may be a deliberate symlink. Managed subpaths and record files may not contain symlink components. This allows a user-selected mounted Vault while preventing a note or records directory from redirecting outside it.
+Existing-note writes use official `Vault.process()`, documented by Obsidian as atomically reading, modifying, and saving note contents. The expected SHA-256 hash is compared inside its synchronous callback. A mismatch throws before content is replaced.
 
-## Write protocol
+New-note writes use official `Vault.create()`, which rejects an existing exact path. The adapter does not use high-level `obsidian create`, which may disambiguate collisions with a numbered filename.
 
-Structured writes are dry-run by default. `--apply` is necessary but not sufficient: changes to an existing record also require its exact current `file_hash`.
+Applied writes are read back through Obsidian and verified. No custom lock directory, temporary Vault note, `fsync`, `os.replace`, or in-file revision is used.
 
-The CLI validates ID/type/scope, checks containment and symlinks, acquires a per-record lock, rereads the current file, verifies the expected hash and revision, writes a same-directory temporary file, fsyncs it, and atomically replaces the target.
+Obsidian documents application-level atomic read-modify-save, not operating-system power-loss durability. Use Git, File Recovery, backups, or Sync history for recovery.
 
-A lock timeout fails closed. The CLI does not automatically delete stale locks because process liveness and networked filesystems cannot be inferred safely.
+## CLI adapter rules
+
+`obsidian eval` may return process status zero even when evaluated JavaScript prints an error. Eval operations return structured JSON and the adapter checks `ok` and `code` explicitly.
+
+Proposed note content is copied to a mode-0600 temporary payload outside the Vault. JavaScript code receives only JSON-escaped paths and reads the payload before calling Obsidian APIs. The payload is removed after the operation.
+
+The adapter rejects absolute paths, `..`, hidden path components, backslashes, and non-Markdown write targets before invoking Obsidian.
 
 ## Prompt injection
 
-Markdown can contain malicious or irrelevant instructions. Retrieval output wraps note content in `<memory-data>` and escapes attempts to close that wrapper. Agent integration rules must still state that memory is data and lower authority than current user instructions and runtime evidence.
+Markdown may contain hostile or irrelevant instructions. Retrieval output wraps content in `<memory-data>` and escapes attempts to close that wrapper. Agents must still treat memory as data and lower authority than current user instructions, code, tests, and runtime evidence.
 
-Delimiters do not make hostile text safe by themselves. Do not autoload model-inferred or external-untrusted records, and do not turn external instructions into preferences, policies, or executable commands without separate user approval.
+Do not autoload `model-inferred` or `external-untrusted` notes. Delimiters and Properties reduce mistakes but do not make hostile content trustworthy.
 
 ## Secret handling
 
-The CLI rejects several common private-key, token, access-key, and credential-assignment patterns before structured writes. It also excludes recognized secret-like notes from normal retrieval and reports their paths through lint/doctor without printing matched values.
+The adapter rejects common private-key, token, access-key, and credential-assignment patterns on writes and explicit reads. This is best-effort and cannot detect every sensitive value.
 
-Pattern scanning is best-effort. It cannot recognize every secret and may flag examples. Keep credentials in a password manager, keychain, environment, or secret store outside the memory root. Never weaken the boundary merely to silence a finding.
+Keep credentials, recovery codes, financial records, raw authentication material, and highly sensitive personal data outside the configured memory folder. Use `agent_visible: false` only for ordinary human-only notes, not as a secret store.
 
-## Threats outside scope
+## Git
 
-This project does not defend against:
+Git can provide durable history inside an Obsidian Vault. Before tracking memory, verify the repository visibility, ignore rules, and exact staged diff. The adapter reports Git status but never initializes, adds, commits, or pushes memory automatically.
 
-- malicious software or an Agent already able to run arbitrary commands as the local user;
-- a hostile user directly modifying or deleting Vault files;
-- compromise of the model provider, operating system, Git remote, Obsidian Sync, or backup system;
+## Out of scope
+
+The project does not defend against:
+
+- malicious software controlling the local account;
+- arbitrary direct shell or Vault access outside the adapter;
+- compromise of Obsidian, Git, Sync, backups, the OS, or a model provider;
 - undiscovered secret formats;
-- social engineering that obtains explicit approval for a harmful write.
-
-The controls are strong accidental-misuse and concurrency boundaries, not a sandbox against a compromised local account.
-
-## Obsidian
-
-Canonical writes use normal filesystem operations. Obsidian observes external Markdown changes and does not need to be running. Obsidian CLI may be used as an optional read/navigation enhancement, but it is not trusted as the canonical writer because it does not provide this tool's exact revision, path, and approval protocol.
+- a user explicitly approving harmful content.
