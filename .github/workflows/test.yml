@@ -26,9 +26,13 @@ jobs:
           python -m py_compile
           skill/agent-memory/scripts/agent_memory.py
           tests/test_agent_memory.py
+          tests/test_evaluate_memory.py
           tests/test_obsidian_integration.py
+          scripts/evaluate_memory.py
       - name: Unit tests
         run: python -m unittest discover -s tests -v
+      - name: Validate evaluation corpus
+        run: python scripts/evaluate_memory.py --check
       - name: Validate Skill
         run: python scripts/validate_skill.py skill/agent-memory
       - name: Check public tree

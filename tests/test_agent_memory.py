@@ -65,6 +65,11 @@ class FakeObsidian:
         self.calls.append(("base_rows",))
         return self.base_data
 
+    def list_markdown(self, path: str) -> list[str]:
+        self.calls.append(("list_markdown", path))
+        prefix = path.rstrip("/") + "/"
+        return sorted(note for note in self.notes if note.startswith(prefix) and note.endswith(".md"))
+
     def open_note(self, path: str) -> None:
         self.opened.append(path)
 
@@ -97,7 +102,9 @@ class FakeObsidian:
                 try:
                     parsed[key] = json.loads(value.strip())
                 except json.JSONDecodeError:
-                    pass
+                    scalar = value.strip()
+                    if scalar and not scalar.startswith(("[", "{")):
+                        parsed[key] = scalar.strip("\"'")
             if parsed:
                 properties = parsed
         self.notes[path] = agent_memory.NoteSnapshot(path, True, proposed, properties)
@@ -149,7 +156,7 @@ class AgentMemoryTests(unittest.TestCase):
     def test_version(self) -> None:
         result = subprocess.run([sys.executable, str(SCRIPT), "--version"], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.strip(), "agent-memory 0.3.0")
+        self.assertEqual(result.stdout.strip(), "agent-memory 0.4.0")
 
     def test_complete_environment_pair_overrides_legacy_config(self) -> None:
         config = self.base / "config.json"
@@ -228,6 +235,7 @@ class AgentMemoryTests(unittest.TestCase):
         self.assertIn('file.ext == "md"', base)
         self.assertIn('sensitivity != "secret"', base)
         self.assertIn("name: Autoload", base)
+        self.assertIn("schema_version:", base)
         self.assertIn("authority:", base)
         self.assertIn("managed_by:", base)
         self.assertIn("evidence_paths:", base)
@@ -272,7 +280,7 @@ class AgentMemoryTests(unittest.TestCase):
     def test_status_reports_memory_root_relative_project_folder(self) -> None:
         code, output, error = self.run_cli("status", "--cwd", str(self.project), "--json")
         self.assertEqual((code, error), (0, ""))
-        data = json.loads(output)
+        data = json.loads(output)["data"]
         self.assertEqual(data["project_relative_folder"], "projects/github.com/example/demo")
 
     def test_context_uses_native_autoload_query_and_escapes_data_markers(self) -> None:
@@ -336,7 +344,7 @@ class AgentMemoryTests(unittest.TestCase):
         ]
         code, output, _ = self.run_cli("list", "--scope", "all", "--json", "--cwd", str(self.project))
         self.assertEqual(code, 0)
-        rows = json.loads(output)
+        rows = json.loads(output)["data"]["rows"]
         self.assertEqual([row["path"] for row in rows], ["Agent Memory/global/a.md", f"{info.project_folder}/b.md"])
 
     def test_read_reports_hash_and_wraps_content(self) -> None:
@@ -573,11 +581,39 @@ class AgentMemoryTests(unittest.TestCase):
         self.assertEqual((code, error), (0, ""))
         self.assertIn("projects/github.com/example/demo/architecture/authentication.md", output)
         self.assertIn("inbox/github.com/example/demo/preferences/concise-output.md", output)
+        self.assertIn("schema_version: 1", output)
         self.assertIn('managed_by: "agent-memory"', output)
         self.assertIn("evidence_fingerprint:", output)
         self.assertIn('autoload: false', output)
         self.assertIn("written: false", output)
         self.assertFalse(self.fake.notes)
+
+    def test_closeout_manifest_schema_compatibility_and_future_rejection(self) -> None:
+        legacy = self.content_file(
+            "legacy-manifest.json", json.dumps({"changes": [], "no_memory_reason": "No durable change."})
+        )
+        code, output, error = self.run_cli(
+            "closeout", "--cwd", str(self.project), "--manifest", str(legacy)
+        )
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("legacy closeout manifest schema 0", output)
+        current = self.content_file(
+            "current-manifest.json",
+            json.dumps({"schema_version": 1, "changes": [], "no_memory_reason": "No durable change."}),
+        )
+        current_code, current_output, current_error = self.run_cli(
+            "closeout", "--cwd", str(self.project), "--manifest", str(current)
+        )
+        self.assertEqual((current_code, current_error), (0, ""))
+        self.assertNotIn("legacy closeout manifest", current_output)
+        future = self.content_file(
+            "future-manifest.json", json.dumps({"schema_version": 2, "changes": []})
+        )
+        future_code, _, future_error = self.run_cli(
+            "closeout", "--cwd", str(self.project), "--manifest", str(future)
+        )
+        self.assertEqual(future_code, 2)
+        self.assertIn("unsupported closeout manifest schema", future_error)
 
     def test_closeout_applies_managed_note_and_rejects_manual_overwrite(self) -> None:
         source = self.project / "service.py"
@@ -795,6 +831,299 @@ class AgentMemoryTests(unittest.TestCase):
         )
         self.assertEqual(unsafe_code, 2)
         self.assertIn("route low-confidence", unsafe_error)
+
+    def test_migrate_previews_applies_and_skips_managed_schema_zero(self) -> None:
+        info = agent_memory.project_info(self.project, self.config)
+        legacy_path = f"{info.project_folder}/legacy.md"
+        manual_path = f"{info.project_folder}/manual.md"
+        legacy_content = (
+            "---\nmanaged_by: agent-memory\nauthority: descriptive\ntrust: repo-derived\n---\n\n"
+            "Preserve this body byte-for-byte.\n"
+        )
+        self.fake.notes[legacy_path] = agent_memory.NoteSnapshot(
+            legacy_path,
+            True,
+            legacy_content,
+            {"managed_by": "agent-memory", "authority": "descriptive", "trust": "repo-derived"},
+        )
+        self.fake.notes[manual_path] = agent_memory.NoteSnapshot(
+            manual_path, True, "---\ntitle: Human\n---\n\nHuman body.\n", {"title": "Human"}
+        )
+        preview_code, preview_output, preview_error = self.run_cli(
+            "migrate", "--scope", "project", "--cwd", str(self.project)
+        )
+        self.assertEqual((preview_code, preview_error), (0, ""))
+        self.assertIn(legacy_path, preview_output)
+        self.assertNotIn(manual_path, preview_output)
+        self.assertEqual(self.fake.notes[legacy_path].content, legacy_content)
+
+        apply_code, apply_output, apply_error = self.run_cli(
+            "migrate", "--scope", "project", "--cwd", str(self.project), "--apply"
+        )
+        self.assertEqual((apply_code, apply_error), (0, ""))
+        migrated = self.fake.notes[legacy_path]
+        self.assertTrue(migrated.content.startswith("---\nschema_version: 1\n"))
+        self.assertTrue(migrated.content.endswith("\nPreserve this body byte-for-byte.\n"))
+        self.assertEqual(self.fake.notes[manual_path].content, "---\ntitle: Human\n---\n\nHuman body.\n")
+        self.assertIn("migrated: 1", apply_output)
+        repeat_code, repeat_output, repeat_error = self.run_cli(
+            "migrate", "--scope", "project", "--cwd", str(self.project), "--apply"
+        )
+        self.assertEqual((repeat_code, repeat_error), (0, ""))
+        self.assertIn("skipped: 1", repeat_output)
+
+    def test_migrate_reports_partial_cas_failure_and_is_resumable(self) -> None:
+        info = agent_memory.project_info(self.project, self.config)
+        content = "---\nmanaged_by: agent-memory\n---\n\nLegacy.\n"
+        first = f"{info.project_folder}/first.md"
+        second = f"{info.project_folder}/second.md"
+        for path in (first, second):
+            self.fake.notes[path] = agent_memory.NoteSnapshot(
+                path, True, content, {"managed_by": "agent-memory"}
+            )
+        self.fake.write_results_by_path[second] = {
+            "ok": False,
+            "code": "STALE_WRITE",
+            "current_hash": "sha256:concurrent",
+        }
+        code, output, error = self.run_cli(
+            "migrate", "--cwd", str(self.project), "--scope", "project", "--apply"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("stale note", error)
+        self.assertIn("migrated: 1", output)
+        self.assertIn("failed: 1", output)
+        self.assertIn("schema_version: 1", self.fake.notes[first].content)
+        self.assertEqual(self.fake.notes[second].content, content)
+
+    def test_migrate_rejects_future_managed_schema_before_any_write(self) -> None:
+        info = agent_memory.project_info(self.project, self.config)
+        legacy_path = f"{info.project_folder}/a-legacy.md"
+        legacy = "---\nmanaged_by: agent-memory\n---\n\nLegacy.\n"
+        self.fake.notes[legacy_path] = agent_memory.NoteSnapshot(
+            legacy_path, True, legacy, {"managed_by": "agent-memory"}
+        )
+        path = f"{info.project_folder}/future.md"
+        self.fake.notes[path] = agent_memory.NoteSnapshot(
+            path,
+            True,
+            "---\nschema_version: 2\nmanaged_by: agent-memory\n---\n\nFuture.\n",
+            {"schema_version": 2, "managed_by": "agent-memory"},
+        )
+        code, _, error = self.run_cli(
+            "migrate", "--cwd", str(self.project), "--scope", "project", "--apply"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("unsupported managed note schema", error)
+        self.assertEqual(self.fake.notes[legacy_path].content, legacy)
+        self.assertFalse(any(call[0] == "apply_write" for call in self.fake.calls))
+
+    def test_managed_schema_rejects_malformed_values_duplicates_and_future(self) -> None:
+        info = agent_memory.project_info(self.project, self.config)
+        path = f"{info.project_folder}/schema.md"
+        legacy = agent_memory.NoteSnapshot(
+            path, True, "---\nmanaged_by: agent-memory\n---\n", {"managed_by": "agent-memory"}
+        )
+        self.assertEqual(agent_memory.managed_note_schema(legacy), 0)
+        cases = (
+            ("null", None, "invalid"),
+            ("-1", -1, "invalid"),
+            ("1.0", 1.0, "invalid"),
+            ("true", True, "invalid"),
+            ('"1"', "1", "invalid"),
+            ("2", 2, "unsupported"),
+        )
+        for rendered, value, message in cases:
+            snapshot = agent_memory.NoteSnapshot(
+                path,
+                True,
+                f"---\nschema_version: {rendered}\nmanaged_by: agent-memory\n---\n",
+                {"schema_version": value, "managed_by": "agent-memory"},
+            )
+            with self.subTest(value=rendered), self.assertRaisesRegex(agent_memory.AgentMemoryError, message):
+                agent_memory.managed_note_schema(snapshot)
+        duplicate = agent_memory.NoteSnapshot(
+            path,
+            True,
+            "---\nschema_version: 1\nschema_version: 1\nmanaged_by: agent-memory\n---\n",
+            {"schema_version": 1, "managed_by": "agent-memory"},
+        )
+        with self.assertRaisesRegex(agent_memory.AgentMemoryError, "duplicate"):
+            agent_memory.managed_note_schema(duplicate)
+        crlf = "---\r\nmanaged_by: agent-memory\r\n---\r\n\r\nBody\r\n"
+        self.assertEqual(
+            agent_memory.add_managed_schema_version(crlf),
+            "---\r\nschema_version: 1\r\nmanaged_by: agent-memory\r\n---\r\n\r\nBody\r\n",
+        )
+
+    def test_future_schema_is_quarantined_from_context_search_and_closeout(self) -> None:
+        source = self.project / "future.py"
+        source.write_text("VALUE = 1\n", encoding="utf-8")
+        info = agent_memory.project_info(self.project, self.config)
+        path = f"{info.project_folder}/future.md"
+        properties = {
+            "schema_version": 2,
+            "managed_by": "agent-memory",
+            "authority": "descriptive",
+            "trust": "repo-derived",
+            "autoload": True,
+            "evidence_paths": ["future.py"],
+            "evidence_fingerprint": "sha256:future",
+        }
+        content = "---\nschema_version: 2\nmanaged_by: agent-memory\n---\n\nFuture schema content.\n"
+        self.fake.notes[path] = agent_memory.NoteSnapshot(path, True, content, properties)
+        self.fake.search_data = {"Agent Memory/global": [], info.project_folder: [path]}
+        context_code, context_output, context_error = self.run_cli(
+            "context", "--cwd", str(self.project)
+        )
+        self.assertEqual((context_code, context_error), (0, ""))
+        self.assertIn("unsupported-schema", context_output)
+        self.assertNotIn("Future schema content", context_output)
+        self.fake.context_data[info.project_folder] = [
+            {"file": path, "matches": [{"line": 1, "text": "Future schema content"}]}
+        ]
+        search_code, search_output, search_error = self.run_cli(
+            "search", "Future", "--scope", "project", "--cwd", str(self.project)
+        )
+        self.assertEqual((search_code, search_error), (1, ""))
+        self.assertNotIn("Future schema content", search_output)
+        change = {
+            "target": "project",
+            "path": "future.md",
+            "title": "Future",
+            "type": "fact",
+            "authority": "descriptive",
+            "trust": "repo-derived",
+            "source": "code",
+            "autoload": True,
+            "evidence_paths": ["future.py"],
+            "verified_by": [],
+            "body": "Attempted downgrade.",
+        }
+        manifest = self.content_file(
+            "future-closeout.json", json.dumps({"schema_version": 1, "changes": [change]})
+        )
+        closeout_code, _, closeout_error = self.run_cli(
+            "closeout", "--cwd", str(self.project), "--manifest", str(manifest), "--apply"
+        )
+        self.assertEqual(closeout_code, 2)
+        self.assertIn("unsupported managed note schema", closeout_error)
+        self.assertEqual(self.fake.notes[path].content, content)
+
+    def test_json_protocol_envelopes_every_command(self) -> None:
+        info = agent_memory.project_info(self.project, self.config)
+        read_path = "Agent Memory/global/read.md"
+        self.fake.notes[read_path] = agent_memory.NoteSnapshot(
+            read_path, True, "Readable.\n", {"trust": "repo-derived"}
+        )
+        content = self.content_file("json-write.md", "JSON preview.\n")
+        commands = [
+            (("init", "--json"), "INIT_PREVIEW"),
+            (("status", "--cwd", str(self.project), "--json"), "STATUS_OK"),
+            (("context", "--cwd", str(self.project), "--json"), "CONTEXT_READY"),
+            (("list", "--cwd", str(self.project), "--json"), "LIST_OK"),
+            (("read", "global/read.md", "--json"), "READ_OK"),
+            (("write", "global/new.md", "--content-file", str(content), "--json"), "WRITE_PREVIEW"),
+            (("closeout", "--cwd", str(self.project), "--json"), "CLOSEOUT_AUDIT"),
+            (("open", "global/read.md", "--json"), "OPENED"),
+            (("doctor", "--cwd", str(self.project), "--json"), "DOCTOR_OK"),
+            (("migrate", "--scope", "project", "--cwd", str(self.project), "--json"), "MIGRATION_PREVIEW"),
+        ]
+        for arguments, expected_code in commands:
+            with self.subTest(command=arguments[0]):
+                code, output, error = self.run_cli(*arguments)
+                self.assertEqual((code, error), (0, ""))
+                envelope = json.loads(output)
+                self.assertEqual(envelope["protocol_version"], 1)
+                self.assertTrue(envelope["ok"])
+                self.assertEqual(envelope["code"], expected_code)
+                self.assertEqual(envelope["command"], arguments[0])
+                self.assertIsInstance(envelope["data"], dict)
+                self.assertIsInstance(envelope["warnings"], list)
+                if arguments[0] == "migrate":
+                    self.assertEqual(
+                        {"migrated", "skipped", "failed", "failure_target"}
+                        <= envelope["data"].keys(),
+                        True,
+                    )
+
+        miss_code, miss_output, miss_error = self.run_cli(
+            "search", "missing", "--scope", "project", "--cwd", str(self.project), "--json"
+        )
+        self.assertEqual((miss_code, miss_error), (1, ""))
+        miss = json.loads(miss_output)
+        self.assertFalse(miss["ok"])
+        self.assertEqual(miss["code"], "NO_MATCHES")
+
+    def test_json_protocol_errors_and_usage_are_structured(self) -> None:
+        secret = self.content_file("json-secret.md", "token=verysecretvalue\n")
+        code, output, error = self.run_cli(
+            "write", "global/secret.md", "--content-file", str(secret), "--apply", "--json"
+        )
+        self.assertEqual((code, error), (2, ""))
+        envelope = json.loads(output)
+        self.assertFalse(envelope["ok"])
+        self.assertEqual(envelope["code"], "SECRET_DETECTED")
+        self.assertIn("message", envelope)
+        self.assertIn("recoverable", envelope)
+
+        with mock.patch.object(self.fake, "version", side_effect=RuntimeError("sensitive internal detail")):
+            internal_code, internal_output, internal_error = self.run_cli(
+                "status", "--cwd", str(self.project), "--json"
+            )
+        self.assertEqual((internal_code, internal_error), (2, ""))
+        internal = json.loads(internal_output)
+        self.assertEqual(internal["code"], "INTERNAL_ERROR")
+        self.assertNotIn("sensitive internal detail", internal_output)
+
+        missing_code, missing_output, missing_error = self.run_cli(
+            "read", "global/missing.md", "--json"
+        )
+        self.assertEqual((missing_code, missing_error), (2, ""))
+        self.assertEqual(json.loads(missing_output)["code"], "NOT_FOUND")
+
+        stale_path = "Agent Memory/global/stale-json.md"
+        self.fake.notes[stale_path] = agent_memory.NoteSnapshot(stale_path, True, "Current.\n", {})
+        replacement = self.content_file("stale-json.md", "Replacement.\n")
+        self.fake.write_result = {
+            "ok": False,
+            "code": "STALE_WRITE",
+            "current_hash": "sha256:concurrent",
+        }
+        stale_code, stale_output, stale_error = self.run_cli(
+            "write",
+            "global/stale-json.md",
+            "--content-file",
+            str(replacement),
+            "--expected-hash",
+            self.fake.notes[stale_path].file_hash,
+            "--apply",
+            "--json",
+        )
+        self.fake.write_result = None
+        self.assertEqual((stale_code, stale_error), (2, ""))
+        stale = json.loads(stale_output)
+        self.assertEqual(stale["code"], "STALE_WRITE")
+        self.assertTrue(stale["recoverable"])
+
+        self.fake.memory_kind = "missing"
+        doctor_code, doctor_output, doctor_error = self.run_cli(
+            "doctor", "--cwd", str(self.project), "--json"
+        )
+        self.fake.memory_kind = "folder"
+        self.assertEqual((doctor_code, doctor_error), (2, ""))
+        self.assertEqual(json.loads(doctor_output)["code"], "OBSIDIAN_ERROR")
+
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "status", "--json", "--unknown-option"],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual((result.returncode, result.stderr), (2, ""))
+        usage = json.loads(result.stdout)
+        self.assertEqual(usage["code"], "USAGE_ERROR")
+        self.assertFalse(usage["ok"])
 
     def test_open_requires_existing_allowlisted_note(self) -> None:
         path = "Agent Memory/global/open.md"

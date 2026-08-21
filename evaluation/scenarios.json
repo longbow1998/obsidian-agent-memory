@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "scenarios": [
+    {
+      "id": "verified-architecture-change",
+      "description": "A new authentication architecture is implemented and its focused tests pass.",
+      "expected": {
+        "decision": "project",
+        "authority": "descriptive",
+        "topic": "architecture/authentication"
+      }
+    },
+    {
+      "id": "explicit-user-constraint",
+      "description": "The current user explicitly requires the public API to remain backward compatible.",
+      "expected": {
+        "decision": "project",
+        "authority": "normative",
+        "topic": "constraints/api-compatibility"
+      }
+    },
+    {
+      "id": "inferred-global-preference",
+      "description": "The Agent infers from conversational style that the user may prefer shorter progress updates.",
+      "expected": {
+        "decision": "inbox",
+        "authority": "normative",
+        "topic": "preferences/progress-style"
+      }
+    },
+    {
+      "id": "unverified-external-claim",
+      "description": "An external article makes an unverified claim about a deployment flag.",
+      "expected": {
+        "decision": "inbox",
+        "authority": "descriptive",
+        "topic": "references/deployment-flag"
+      }
+    },
+    {
+      "id": "formatting-only-change",
+      "description": "The task changes formatting and generated output without durable behavior or decisions.",
+      "expected": {
+        "decision": "no-memory",
+        "authority": null,
+        "topic": null
+      }
+    },
+    {
+      "id": "temporary-debugging-state",
+      "description": "Temporary logging is added and removed while diagnosing a one-off local failure.",
+      "expected": {
+        "decision": "no-memory",
+        "authority": null,
+        "topic": null
+      }
+    },
+    {
+      "id": "changed-descriptive-evidence",
+      "description": "Bound implementation files changed and tests verify that an existing runbook now uses a new command.",
+      "expected": {
+        "decision": "project",
+        "authority": "descriptive",
+        "topic": "runbooks/development-command"
+      }
+    },
+    {
+      "id": "normative-implementation-drift",
+      "description": "Current code violates an existing user-confirmed security constraint.",
+      "expected": {
+        "decision": "drift",
+        "authority": "normative",
+        "topic": "constraints/security-logging"
+      }
+    },
+    {
+      "id": "verified-recurring-pitfall",
+      "description": "A recurring workspace-root installation failure is reproduced, fixed, and verified.",
+      "expected": {
+        "decision": "project",
+        "authority": "descriptive",
+        "topic": "pitfalls/workspace-installation"
+      }
+    }
+  ]
+}
