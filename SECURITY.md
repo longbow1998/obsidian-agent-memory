@@ -10,7 +10,7 @@ Use GitHub private vulnerability reporting when available. Do not open a public 
 
 ## Intended boundary
 
-Agent Memory MD requires Obsidian Desktop and the official Obsidian CLI. It restricts its automatic operations to one configured Vault-relative memory folder and delegates canonical storage to official Obsidian APIs.
+Obsidian Agent Memory requires Obsidian Desktop and the official Obsidian CLI. It restricts its automatic operations to one configured Vault-relative memory folder and delegates canonical storage to official Obsidian APIs.
 
 Existing-note updates use `Vault.process()` with an expected hash checked inside its atomic callback. New-note writes use `Vault.create()` for exact create-if-absent behavior. Applied writes are read back and verified.
 
