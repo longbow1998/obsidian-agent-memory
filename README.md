@@ -30,6 +30,8 @@ Obsidian Agent Memory gives compatible agents one shared, human-readable memory 
 - Python 3.10+ for the thin policy adapter.
 - Git for evidence-qualified automatic project memory.
 - Git is optional for manual/global memory, but recommended for durable memory history.
+- Sandboxed Agent runtimes must support user-approved connect access to the
+  official Obsidian CLI's exact local IPC socket.
 
 There is no direct-filesystem or headless fallback. If Obsidian CLI is unavailable, memory operations fail visibly.
 
@@ -115,6 +117,35 @@ agent-memory doctor --cwd /path/to/project
 ```
 
 Initialization creates missing folders, `Home.md`, and `Memory.base`; it never overwrites existing files.
+
+## Sandboxed runtime compatibility
+
+The official Obsidian CLI connects to the running desktop app through local
+IPC. A host sandbox can block that connection and the CLI then reports the
+misleading message "The CLI is unable to find Obsidian" even while the app is
+running. This affects the bare `obsidian` command and the `agent-memory`
+adapter equally; the adapter does not create a second connection path.
+
+Run the machine-readable preflight:
+
+```bash
+agent-memory doctor --cwd /path/to/project --json
+```
+
+When `code` is `OBSIDIAN_ERROR`, inspect `data.diagnosis`:
+
+- `unix_socket_permission_denied` includes the exact
+  `required_capability.path`. Ask the runtime's permission broker for the
+  narrowest matching Unix-socket connect permission and retry once.
+- `unix_socket_stale` or `unix_socket_invalid` means Obsidian should be
+  restarted once to recreate the socket.
+- `unix_socket_missing` or `obsidian_not_running_or_cli_disabled` means the
+  desktop app or official CLI is not ready.
+
+The project deliberately does not bypass a host sandbox, edit runtime security
+configuration silently, or fall back to direct Vault writes. If a runtime
+cannot grant local IPC access, it is incompatible with live Obsidian CLI
+operations until its permission policy changes.
 
 ## Schema migration
 
@@ -390,6 +421,11 @@ Success emits exactly one object:
 ```
 
 Expected failures use the same envelope with a stable code, message, recoverability flag, structured data, and no human text. Initial codes include `USAGE_ERROR`, `CONFIG_INVALID`, `OBSIDIAN_UNAVAILABLE`, `OBSIDIAN_ERROR`, `PATH_INVALID`, `SECRET_DETECTED`, `NOT_FOUND`, `STALE_WRITE`, `WRITE_REJECTED`, `WRITE_OUTCOME_UNVERIFIED`, `MANIFEST_INVALID`, `POLICY_REJECTED`, `UNSUPPORTED_SCHEMA`, and `MIGRATION_FAILED`.
+
+For an Obsidian connection failure, `data.diagnosis.kind` and
+`data.diagnosis.required_capability` let a compatible runtime distinguish a
+permission denial from a stale or missing desktop socket without parsing human
+text.
 
 Exit status remains meaningful: zero for success, one for a valid negative query such as `NO_MATCHES`, and two for usage, policy, configuration, or operation failures.
 

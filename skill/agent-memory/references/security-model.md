@@ -62,6 +62,14 @@ Obsidian documents application-level atomic read-modify-save, not operating-syst
 
 `obsidian eval` may return process status zero even when evaluated JavaScript prints an error. Eval operations return structured JSON and the adapter checks `ok` and `code` explicitly.
 
+When the official CLI reports its generic connection failure, the adapter may
+open and immediately close a connect-only probe to the expected local Unix
+socket. It sends no payload and never uses that socket as an alternate Vault
+protocol. The probe distinguishes a runtime permission denial from a stale,
+missing, or invalid socket and returns the result under protocol-v1
+`data.diagnosis`. A compatible runtime may request the exact reported local IPC
+capability, but the adapter never weakens host security configuration itself.
+
 Proposed note content is copied to a mode-0600 temporary payload outside the Vault. JavaScript code receives only JSON-escaped paths and reads the payload before calling Obsidian APIs. The payload is removed after the operation.
 
 The adapter rejects absolute Vault paths, `..`, hidden path components, backslashes, and non-Markdown write targets before invoking Obsidian.

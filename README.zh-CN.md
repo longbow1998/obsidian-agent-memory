@@ -30,6 +30,8 @@ Obsidian Agent Memory 让兼容 Agent 在一个 Obsidian Vault 中共享同一�
 - Python 3.10 或更高版本，用于运行薄策略适配器。
 - 使用证据限定的项目自动记忆时需要 Git。
 - 手动或全局记忆不强制依赖 Git，但建议使用 Git 保存长期记忆历史。
+- 使用沙箱的 Agent 运行时必须支持在用户批准后连接官方 Obsidian CLI
+  的精确本地 IPC socket。
 
 系统不提供直接文件系统写入或无界面降级方案。如果 Obsidian CLI 不可用，记忆操作会明确失败。
 
@@ -115,6 +117,33 @@ agent-memory doctor --cwd /path/to/project
 ```
 
 初始化会创建缺失的目录、`Home.md` 和 `Memory.base`，但不会覆盖已有文件。
+
+## 沙箱运行时兼容性
+
+官方 Obsidian CLI 通过本地 IPC 连接正在运行的桌面应用。宿主沙箱可能阻止
+这次连接，此时即使 Obsidian 正在运行，CLI 仍会误报“The CLI is unable to
+find Obsidian”。裸 `obsidian` 命令和 `agent-memory` 适配器都会受到同一
+限制；适配器没有创建第二条连接链路。
+
+先运行机器可读的预检：
+
+```bash
+agent-memory doctor --cwd /path/to/project --json
+```
+
+当 `code` 为 `OBSIDIAN_ERROR` 时，检查 `data.diagnosis`：
+
+- `unix_socket_permission_denied` 会给出精确的
+  `required_capability.path`。请通过运行时的权限机制申请与该路径匹配的
+  最小 Unix socket 连接权限，然后只重试一次。
+- `unix_socket_stale` 或 `unix_socket_invalid` 表示应重启一次 Obsidian，
+  让它重新创建 socket。
+- `unix_socket_missing` 或 `obsidian_not_running_or_cli_disabled` 表示桌面
+  应用或官方 CLI 尚未就绪。
+
+本项目不会绕过宿主沙箱、静默修改运行时安全配置，也不会降级为直接写入
+Vault。如果运行时无法授予本地 IPC 权限，那么在其权限策略改变前，它与
+实时 Obsidian CLI 操作不兼容。
 
 ## Schema 迁移
 
@@ -390,6 +419,10 @@ agent-memory migrate --scope all --json
 ```
 
 预期失败也使用相同信封，并提供稳定代码、消息、可恢复标记和结构化数据，不混入人类文本。初始代码包括 `USAGE_ERROR`、`CONFIG_INVALID`、`OBSIDIAN_UNAVAILABLE`、`OBSIDIAN_ERROR`、`PATH_INVALID`、`SECRET_DETECTED`、`NOT_FOUND`、`STALE_WRITE`、`WRITE_REJECTED`、`WRITE_OUTCOME_UNVERIFIED`、`MANIFEST_INVALID`、`POLICY_REJECTED`、`UNSUPPORTED_SCHEMA` 和 `MIGRATION_FAILED`。
+
+Obsidian 连接失败时，兼容运行时可以读取
+`data.diagnosis.kind` 和 `data.diagnosis.required_capability`，区分权限拒绝、
+socket 过期和 socket 缺失，无需解析人类文本。
 
 退出状态仍有意义：成功为 0，`NO_MATCHES` 等有效否定查询为 1，用法、策略、配置或操作失败为 2。
 

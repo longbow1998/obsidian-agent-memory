@@ -6,11 +6,27 @@ A compatible runtime needs:
 
 1. Discovery of the `agent-memory` Skill.
 2. Shell/process access.
-3. Obsidian Desktop with the official CLI enabled.
+3. Obsidian Desktop with the official CLI enabled. The CLI talks to the app over a local IPC socket, so a sandboxed runtime must be able to request connect access to that exact socket without silently broadening unrelated network access.
 4. The shared config file or equivalent environment variables.
 5. A short global rule that loads bounded context and performs visible automatic closeout.
 
 Use one Skill checkout and one Vault folder. Do not create per-runtime memory directories.
+
+## Local IPC permission handshake
+
+Run `agent-memory doctor --cwd <project> --json` before the first live memory
+operation in a new runtime environment. When the result contains
+`data.diagnosis.kind: unix_socket_permission_denied`, the runtime should:
+
+1. Read `data.diagnosis.required_capability` as data.
+2. Ask the user or native permission broker for the narrowest matching local
+   Unix-socket connect permission.
+3. Retry `doctor` once after approval.
+4. Stop and report incompatibility if the permission is denied or unsupported.
+
+Do not translate a local-socket requirement into full network access without
+showing the broader scope to the user. Do not relaunch Obsidian for a permission
+denial, and do not bypass the official CLI with direct Vault access.
 
 ## Generic managed instruction block
 

@@ -18,6 +18,27 @@ agent-memory doctor --cwd "<project>"
 agent-memory context --cwd "<project>"
 ```
 
+If `doctor` fails, use `--json` and follow the structured result instead of
+guessing from Obsidian's generic "unable to find" message. An
+`OBSIDIAN_ERROR` may include `data.diagnosis` with these stable kinds:
+
+- `unix_socket_permission_denied`: the runtime blocked the official local CLI
+  socket. Request the runtime's narrowest available permission matching
+  `required_capability`, then retry `doctor` once. If only broad network access
+  is available, explain that tradeoff and obtain user approval before enabling
+  it.
+- `unix_socket_stale` or `unix_socket_invalid`: restart Obsidian Desktop once,
+  then retry once.
+- `unix_socket_missing` or `obsidian_not_running_or_cli_disabled`: start
+  Obsidian and enable its official Command line interface, then retry once.
+- `cli_failed_after_socket_connect`: verify the installed CLI and desktop
+  versions, restart Obsidian once, and retry.
+
+Never retry indefinitely, silently weaken a runtime sandbox, or bypass the
+official CLI with direct Vault writes. If the runtime cannot grant the required
+local IPC capability, report that it is incompatible with live Obsidian CLI
+operations and continue without memory only when the primary task is safe.
+
 Use progressive retrieval:
 
 ```bash

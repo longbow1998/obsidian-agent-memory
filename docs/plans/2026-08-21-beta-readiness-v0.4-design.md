@@ -153,7 +153,9 @@ The envelope is common; each command supplies useful structured data:
 - `closeout`: repository changes, freshness rows, planned targets, diffs, no-memory reason, and result counts.
 - `migrate`: scope, candidates, and result counts.
 - `open`: opened path.
-- `doctor`: pass, warning, and failure arrays.
+- `doctor`: pass, warning, and failure arrays; an Obsidian connection failure
+  may additionally include a runtime-neutral local-IPC diagnosis and the exact
+  required socket capability.
 
 Human output remains compatible except for the maturity wording and documented v0.4 additions.
 
@@ -204,6 +206,9 @@ It validates corpus shape and computes:
 - Only exact managed notes are candidates.
 - Migration preserves content bytes except for one fixed schema line and uses expected-hash CAS.
 - JSON errors never include secret note bodies or hidden tracebacks.
+- A connect-only Unix-socket probe sends no payload, exists only to distinguish
+  permission denial from stale/missing IPC, and never becomes an alternate
+  Vault protocol or sandbox bypass.
 - Closeout continues to reject protected, contaminated, ordinary, out-of-scope, and low-confidence active targets.
 - Schema fields do not grant trust. Trust, authority, freshness, visibility, sensitivity, and lane policy remain independent gates.
 
@@ -217,8 +222,8 @@ Perform Memory Closeout after v0.4 verification so the descriptive architecture 
 
 ## Verification
 
-Unit tests cover schema interpretation, legacy manifest warnings, future-version rejection, migration byte preservation, managed-only selection, idempotency, CAS/partial failure, every JSON envelope, JSON usage errors, and evaluator metrics.
+Unit tests cover schema interpretation, legacy manifest warnings, future-version rejection, migration byte preservation, managed-only selection, idempotency, CAS/partial failure, every JSON envelope, JSON usage errors, structured local-IPC diagnosis, and evaluator metrics.
 
-The real Obsidian test creates a legacy managed note, migrates it through the public CLI, verifies native Properties and exact body preservation, then exercises schema-1 closeout.
+The real Obsidian test verifies a healthy Doctor connection, creates a legacy managed note, migrates it through the public CLI, verifies native Properties and exact body preservation, then exercises schema-1 closeout.
 
 Release gates include compile, complete unit discovery, real Obsidian integration, corpus validation, evaluator fixture tests, Skill/public/package checks, deterministic package, bilingual links, installed CLI JSON smokes, local migration, fresh/aligned project memory, staged privacy, remote hash equality, and GitHub Actions success.

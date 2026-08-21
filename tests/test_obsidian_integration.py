@@ -68,6 +68,27 @@ class ObsidianIntegrationTests(unittest.TestCase):
             handle.write(content)
         return Path(handle.name)
 
+    def test_doctor_reports_healthy_real_cli_connection(self) -> None:
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "doctor",
+                "--cwd",
+                str(self.repo),
+                "--json",
+            ],
+            text=True,
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
+        envelope = json.loads(result.stdout)
+        self.assertEqual(envelope["code"], "DOCTOR_OK")
+        self.assertTrue(envelope["ok"])
+        self.assertNotIn("diagnosis", envelope["data"])
+
     def test_native_create_atomic_update_and_stale_rejection(self) -> None:
         self.assertEqual(self.client.path_kind(self.config.memory_folder), "folder")
 
