@@ -134,8 +134,10 @@ agent-memory doctor --cwd /path/to/project --json
 当 `code` 为 `OBSIDIAN_ERROR` 时，检查 `data.diagnosis`：
 
 - `unix_socket_permission_denied` 会给出精确的
-  `required_capability.path`。请通过运行时的权限机制申请与该路径匹配的
-  最小 Unix socket 连接权限，然后只重试一次。
+  `required_capability.path`。兼容 Agent 应立即触发运行时原生权限 broker，
+  申请与该路径匹配的最小 Unix socket 连接权限。broker 提示本身就是批准
+  步骤；批准后先重试一次 `doctor`，若原本已获授权的记忆操作并非 `doctor`
+  本身，再将其重试一次，无需额外停下来进行一轮对话确认。
 - `unix_socket_stale` 或 `unix_socket_invalid` 表示应重启一次 Obsidian，
   让它重新创建 socket。
 - `unix_socket_missing` 或 `obsidian_not_running_or_cli_disabled` 表示桌面
@@ -144,6 +146,11 @@ agent-memory doctor --cwd /path/to/project --json
 本项目不会绕过宿主沙箱、静默修改运行时安全配置，也不会降级为直接写入
 Vault。如果运行时无法授予本地 IPC 权限，那么在其权限策略改变前，它与
 实时 Obsidian CLI 操作不兼容。
+
+直接调用裸 `obsidian` 也不是 Socket 权限拒绝的 fallback，因为它使用同一
+IPC Socket。获得最小权限后，创建和更新仍必须通过 `agent-memory write` 或
+`agent-memory closeout` 完成，以保留路径、expected-hash、敏感内容和原生回读
+校验。
 
 ## Schema 迁移
 

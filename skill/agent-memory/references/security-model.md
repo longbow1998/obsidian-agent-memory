@@ -68,7 +68,11 @@ socket. It sends no payload and never uses that socket as an alternate Vault
 protocol. The probe distinguishes a runtime permission denial from a stale,
 missing, or invalid socket and returns the result under protocol-v1
 `data.diagnosis`. A compatible runtime may request the exact reported local IPC
-capability, but the adapter never weakens host security configuration itself.
+capability. It should invoke its native permission broker immediately, treat the
+broker prompt as the approval step, retry `doctor` once, and then retry the
+original authorized operation once when it was distinct from `doctor`. The adapter cannot grant its own sandbox
+permission and never weakens host security configuration itself. Calling the
+bare `obsidian` CLI is not a fallback because it uses the same socket.
 
 Proposed note content is copied to a mode-0600 temporary payload outside the Vault. JavaScript code receives only JSON-escaped paths and reads the payload before calling Obsidian APIs. The payload is removed after the operation.
 

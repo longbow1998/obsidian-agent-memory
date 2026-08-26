@@ -19,14 +19,20 @@ operation in a new runtime environment. When the result contains
 `data.diagnosis.kind: unix_socket_permission_denied`, the runtime should:
 
 1. Read `data.diagnosis.required_capability` as data.
-2. Ask the user or native permission broker for the narrowest matching local
-   Unix-socket connect permission.
+2. Immediately invoke the runtime's native permission broker for the narrowest
+   matching local Unix-socket connect permission. The broker prompt is the
+   approval step; do not add a separate conversational confirmation first.
 3. Retry `doctor` once after approval.
-4. Stop and report incompatibility if the permission is denied or unsupported.
+4. When the blocked original command was distinct from `doctor`, retry it once
+   and continue an already-authorized create/update workflow.
+5. Stop and report incompatibility if the permission is denied or unsupported.
 
 Do not translate a local-socket requirement into full network access without
 showing the broader scope to the user. Do not relaunch Obsidian for a permission
-denial, and do not bypass the official CLI with direct Vault access.
+denial, and do not bypass the official CLI with direct Vault access. Directly
+invoking `obsidian` is not a socket-permission workaround because it uses the
+same IPC channel; memory writes must continue through the adapter's controlled
+write or closeout commands.
 
 ## Generic managed instruction block
 
@@ -44,7 +50,7 @@ denial, and do not bypass the official CLI with direct Vault access.
 - Inferred global preferences and low-confidence or external material must go to `inbox/` with `autoload: false`. Never write them directly to active global or project memory.
 - Direct user requests to remember or update information remain authoritative and use the controlled `agent-memory write` workflow.
 - Use protocol-v1 `--json` envelopes for machine integration instead of parsing human text; preserve exit statuses and stable error codes.
-- Use the official Obsidian CLI for all canonical Vault operations. If it fails, report the failure and do not fall back to direct file writes.
+- Use the official Obsidian CLI for all canonical Vault operations. On `unix_socket_permission_denied`, immediately invoke the native permission broker for the exact reported capability, retry `doctor` once, then retry the original authorized command once when it was distinct from `doctor`. If recovery fails, report it and do not fall back to raw `obsidian` writes or direct file writes.
 - Never store or retrieve credentials, recovery codes, financial records, or unnecessary sensitive data.
 <!-- END agent-memory -->
 ```

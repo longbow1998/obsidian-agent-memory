@@ -25,7 +25,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 PROTOCOL_VERSION = 1
 MANAGED_NOTE_SCHEMA_VERSION = 1
 CLOSEOUT_MANIFEST_SCHEMA_VERSION = 1
