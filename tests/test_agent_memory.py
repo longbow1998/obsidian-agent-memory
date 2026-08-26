@@ -157,7 +157,7 @@ class AgentMemoryTests(unittest.TestCase):
     def test_version(self) -> None:
         result = subprocess.run([sys.executable, str(SCRIPT), "--version"], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.strip(), "agent-memory 0.4.1")
+        self.assertEqual(result.stdout.strip(), "agent-memory 0.4.2")
 
     def test_complete_environment_pair_overrides_legacy_config(self) -> None:
         config = self.base / "config.json"
@@ -258,6 +258,7 @@ class AgentMemoryTests(unittest.TestCase):
             self.assertEqual(diagnosis["kind"], kind)
             self.assertEqual(diagnosis["recommended_action"], action)
             self.assertEqual(diagnosis["socket_path"], str(socket_path))
+            self.assertTrue(diagnosis["retry_once"])
             self.assertFalse(diagnosis["direct_vault_fallback_allowed"])
             if kind == "unix_socket_permission_denied":
                 self.assertEqual(

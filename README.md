@@ -135,8 +135,12 @@ agent-memory doctor --cwd /path/to/project --json
 When `code` is `OBSIDIAN_ERROR`, inspect `data.diagnosis`:
 
 - `unix_socket_permission_denied` includes the exact
-  `required_capability.path`. Ask the runtime's permission broker for the
-  narrowest matching Unix-socket connect permission and retry once.
+  `required_capability.path`. The compatible Agent should immediately invoke
+  the runtime's native permission broker for the narrowest matching Unix-socket
+  connect permission. The broker prompt is the approval step; after approval,
+  retry `doctor` once and then, when distinct from `doctor`, retry the original
+  authorized memory operation once without adding a separate conversational
+  confirmation.
 - `unix_socket_stale` or `unix_socket_invalid` means Obsidian should be
   restarted once to recreate the socket.
 - `unix_socket_missing` or `obsidian_not_running_or_cli_disabled` means the
@@ -146,6 +150,11 @@ The project deliberately does not bypass a host sandbox, edit runtime security
 configuration silently, or fall back to direct Vault writes. If a runtime
 cannot grant local IPC access, it is incompatible with live Obsidian CLI
 operations until its permission policy changes.
+
+Calling bare `obsidian` is not a fallback for a socket permission denial: it
+uses the same IPC socket. After scoped permission recovery, creation and updates
+must continue through `agent-memory write` or `agent-memory closeout` so path,
+expected-hash, sensitivity, and native read-back checks remain active.
 
 ## Schema migration
 
