@@ -125,7 +125,13 @@ agent-memory doctor --cwd /path/to/project
 find Obsidian”。裸 `obsidian` 命令和 `agent-memory` 适配器都会受到同一
 限制；适配器没有创建第二条连接链路。
 
-先运行机器可读的预检：
+如果已知某个兼容运行时默认会限制本地 IPC，应在第一次执行
+`agent-memory` 前就触发该运行时的原生权限 broker，并让本次任务后续的实时
+记忆命令继续走同一条已授权执行路径。授权范围应限定到 `agent-memory` 命令
+或 Obsidian 的精确 Unix Socket 能力，不要为了得到已知结果而故意先触发一次
+沙箱失败。
+
+如果尚不清楚运行时的 IPC 策略，再运行机器可读的预检：
 
 ```bash
 agent-memory doctor --cwd /path/to/project --json
