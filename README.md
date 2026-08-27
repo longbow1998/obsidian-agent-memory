@@ -126,7 +126,13 @@ misleading message "The CLI is unable to find Obsidian" even while the app is
 running. This affects the bare `obsidian` command and the `agent-memory`
 adapter equally; the adapter does not create a second connection path.
 
-Run the machine-readable preflight:
+If a compatible runtime is known to block local IPC by default, invoke its
+native permission broker before the first `agent-memory` command and run later
+live memory commands through the same authorized path. Keep authorization
+scoped to the `agent-memory` command or exact Obsidian Unix-socket capability;
+do not deliberately trigger a predictable sandbox failure first.
+
+When the runtime's IPC policy is unknown, run the machine-readable preflight:
 
 ```bash
 agent-memory doctor --cwd /path/to/project --json
