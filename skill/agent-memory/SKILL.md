@@ -9,6 +9,23 @@ Use the official Obsidian CLI for canonical storage, indexing, search, Propertie
 
 Obsidian Desktop and its official CLI are required. Never fall back to direct Vault writes or broader filesystem scans.
 
+## Open the official CLI path before the first operation
+
+Every live `agent-memory` command uses the official `obsidian` CLI and its local
+IPC socket. When the current runtime is known to sandbox local IPC by default
+and provides a native permission broker, invoke that broker for the first live
+`agent-memory` command instead of deliberately running a doomed sandboxed probe
+first. Keep the authorization scoped to the `agent-memory` command or the exact
+Unix-socket connect capability, then use the same authorized execution path for
+the task's later context, read, write, and closeout commands.
+
+This proactive authorization removes the misleading failure/retry cycle; it
+does not replace the adapter with raw Vault access. Continue to use
+`agent-memory write` and `agent-memory closeout` for mutations so allowlisted
+paths, expected hashes, sensitivity checks, and native read-back verification
+remain active. Calling bare `obsidian` is appropriate for CLI diagnostics, but
+not as an uncontrolled memory-write fallback.
+
 ## Start with bounded context
 
 Resolve the actual target project directory, then run:
@@ -22,7 +39,8 @@ If `doctor` fails, use `--json` and follow the structured result instead of
 guessing from Obsidian's generic "unable to find" message. An
 `OBSIDIAN_ERROR` may include `data.diagnosis` with these stable kinds:
 
-- `unix_socket_permission_denied`: the runtime blocked the official local CLI
+- `unix_socket_permission_denied`: proactive authorization was unavailable or
+  the runtime still blocked the official local CLI
   socket. Immediately invoke the runtime's native permission broker for the
   narrowest available permission matching `required_capability`; the native
   broker prompt is the approval step, so do not pause first for a separate
