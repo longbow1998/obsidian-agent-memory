@@ -10,26 +10,12 @@ Use GitHub private vulnerability reporting when available. Do not open a public 
 
 ## Intended boundary
 
-Obsidian Agent Memory requires Obsidian Desktop and the official Obsidian CLI. It restricts its automatic operations to one configured Vault-relative memory folder and delegates canonical storage to official Obsidian APIs.
+Obsidian Agent Memory requires Obsidian Desktop and the official Obsidian CLI. It restricts its operations to one configured Vault-relative memory folder and delegates all storage, search, and writes to official CLI commands.
 
-Existing-note updates use `Vault.process()` with an expected hash checked inside its atomic callback. New-note writes use `Vault.create()` for exact create-if-absent behavior. Applied writes are read back and verified. A timed-out eval is accepted only if a bounded native readback matches the exact proposed hash.
+Closeout may automatically maintain the current project's notes and route low-confidence material to `inbox/`. It cannot automatically write active global memory and must report human-looking notes before touching them. Every write the agent makes is reported in conversation; there is no background daemon or transcript capture.
 
-Evidence-qualified closeout may automatically maintain the current Git project's schema-1 managed notes and may route low-confidence material to `inbox/`. It cannot automatically write active global memory or overwrite ordinary human-authored notes. Automatic targets, diffs, partial failures, and result counts remain visible; there is no background daemon or transcript capture.
+This skill is policy, not a sandbox. It consists of prompt rules and documented command recipes; it provides no encryption, no concurrency control, and no protection against software already able to execute arbitrary commands as the local user. Recovery from mistakes relies on Obsidian File Recovery, the trash, and optional Git history. Never store credentials or highly sensitive personal data in Agent memory.
 
-The adapter additionally provides:
-
-- managed-note and manifest schema validation plus preview-first migration;
-- protocol-v1 JSON envelopes with stable expected-error codes;
-- dry-run versus explicit `--apply` behavior;
-- validated Vault-relative project and destination paths;
-- bounded regular-file evidence and content fingerprints;
-- descriptive-versus-normative authority and freshness gates;
-- bounded retrieval and data/instruction separation;
-- conservative secret-like content checks before write, read, or closeout diff;
-- structured eval-result validation.
-
-It does not provide encryption or sandbox software that can already execute arbitrary commands as the local user. Never store credentials or highly sensitive personal data in Agent memory.
-
-Git can provide durable history, but the adapter never tracks or pushes memory automatically. Review repository visibility and staged content before committing Vault notes.
+The agent never tracks or pushes memory to Git automatically. Review repository visibility and staged content before committing Vault notes.
 
 See [`skill/agent-memory/references/security-model.md`](skill/agent-memory/references/security-model.md) for details.

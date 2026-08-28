@@ -23,8 +23,7 @@ def build(destination: Path) -> None:
                 continue
             relative = Path("agent-memory") / path.relative_to(SKILL_DIR)
             info = zipfile.ZipInfo(str(relative), FIXED_TIME)
-            mode = 0o755 if path.name == "agent_memory.py" else 0o644
-            info.external_attr = (mode & 0xFFFF) << 16
+            info.external_attr = (0o644 & 0xFFFF) << 16
             info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, path.read_bytes())
 

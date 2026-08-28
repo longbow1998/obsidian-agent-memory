@@ -86,13 +86,11 @@ def validate(skill_dir: Path) -> list[str]:
         if not resolved.exists():
             errors.append(f"missing referenced file: {target}")
 
-    cli = skill_dir / "scripts" / "agent_memory.py"
-    if not cli.is_file():
-        errors.append("missing scripts/agent_memory.py")
-    else:
-        first_line = cli.read_text(encoding="utf-8").splitlines()[0]
-        if first_line != "#!/usr/bin/env python3":
-            errors.append("agent_memory.py must use the portable python3 shebang")
+    if (skill_dir / "scripts").exists():
+        errors.append("executable code is not allowed in the package: scripts/")
+    for path in sorted(skill_dir.rglob("*")):
+        if path.is_file() and path.suffix in {".py", ".js", ".sh"}:
+            errors.append(f"executable code is not allowed in the package: {path.relative_to(skill_dir)}")
     return errors
 
 
