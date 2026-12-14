@@ -66,16 +66,16 @@ Closeout is a workflow in SKILL.md, not a command. Audit the session's verified 
 ## Retrieval
 
 ```bash
-obsidian search query='[autoload:true]' path="<memory>/global" limit=20 format=json
-obsidian search query='[autoload:true]' path="<memory>/projects/<id>" limit=20 format=json
-obsidian search:context query="<terms>" path="<memory>/projects/<id>" limit=5
+obsidian vault="<vault>" search query='[autoload:true]' path="<memory>/global" limit=20 format=json
+obsidian vault="<vault>" search query='[autoload:true]' path="<memory>/projects/<id>" limit=20 format=json
+obsidian vault="<vault>" search:context query="<terms>" path="<memory>/projects/<id>" limit=5
 ```
 
 Retrieval covers `global/` and the current project folder only. `inbox/`, `archive/`, and the rest of the Vault are out of scope for automatic loading; the human reviews inbox candidates in Obsidian and promotes them by moving the note and setting `autoload`.
 
 ## Bases
 
-`Memory.base` is the human-facing index:
+`Memory.base` is the human-facing index. Before writing it, replace `<memory>` in the filters below with the configured memory folder:
 
 ```yaml
 filters:
@@ -111,7 +111,7 @@ views:
       - file.mtime
 ```
 
-Replace the folder path with the configured memory folder. Machine access uses `obsidian base:query path=... view=Active format=json`. Customize views in Obsidian; do not generate a second index.
+Machine access uses `obsidian vault="<vault>" base:query path=... view=Active format=json`. Customize views in Obsidian; do not generate a second index.
 
 ## History and recovery
 
