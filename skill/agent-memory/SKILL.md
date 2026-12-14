@@ -23,10 +23,11 @@ Read this file first; `<vault>` and `<memory>` below mean the configured `vault`
 
 ## First use
 
+- **Check the CLI first:** run `command -v obsidian` and `obsidian version`. The official CLI prints something like `1.15.1 (installer 1.13.7)`, and the installer version must be 1.12.7 or later. If the command is missing or too old, tell the user and ask whether to install or update Obsidian; follow [references/install.md](references/install.md) only after a yes, otherwise continue the task without memory. If the output looks different, it is not the official CLI: stop and tell the user.
 - **No config file:** say that memory is not set up, show the format above ([assets/config.example.json](assets/config.example.json)), and ask for the Vault name and memory folder. Write the file only after the user agrees.
 - **No `<memory>/Home.md`:** offer First-time setup below.
 - **Running every time:** a Skill alone may not load at each task. After setup, show the user the managed block in [references/agent-integration.md](references/agent-integration.md) and add it to the runtime's global instruction file only if they agree.
-- **Obsidian or its CLI unavailable:** say so once and continue the task without memory.
+- **Later tasks:** do not repeat the check. Judge the first memory command's output instead: `command not found` means the CLI is gone (offer the check above), `Vault not found.` means the configured name is wrong, and a denial is the sandbox (see below).
 
 ## If a command is denied
 

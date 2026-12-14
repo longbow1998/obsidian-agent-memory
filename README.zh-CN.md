@@ -21,7 +21,7 @@ Obsidian Agent Memory 为兼容的 agent 提供一个共享的、人类可读的
 
 ## 环境要求
 
-- Obsidian Desktop，并在 **Settings → General → Command line interface** 开启官方 CLI（1.12.7+）。
+- Obsidian Desktop，并在 **Settings → General → Command line interface** 开启官方 CLI（安装包 1.12.7+）。缺少时，agent 会询问是否从官方下载页安装 Obsidian，见 [references/install.md](skill/agent-memory/references/install.md)。开启 CLI 这一步需要你自己操作。
 - 能执行 shell 命令并获得批准的运行时（沙盒运行时需要允许经用户批准后连接 CLI 的本地 IPC socket）。
 - Git，用于证据路径和可选历史。
 
