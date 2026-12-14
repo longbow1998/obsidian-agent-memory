@@ -19,7 +19,14 @@ This skill contains no code. The official `obsidian` CLI performs every Vault op
   }
   ```
 
-Read this file first; `<memory>` below means the configured `memory_folder` path. When more than one Vault exists, prefix commands with `vault=<name>`.
+Read this file first; `<vault>` and `<memory>` below mean the configured `vault` and `memory_folder`. Start every command with `vault="<vault>"`, before the command name, so memory never lands in another Vault.
+
+## First use
+
+- **No config file:** say that memory is not set up, show the format above ([assets/config.example.json](assets/config.example.json)), and ask for the Vault name and memory folder. Write the file only after the user agrees.
+- **No `<memory>/Home.md`:** offer First-time setup below.
+- **Running every time:** a Skill alone may not load at each task. After setup, show the user the managed block in [references/agent-integration.md](references/agent-integration.md) and add it to the runtime's global instruction file only if they agree.
+- **Obsidian or its CLI unavailable:** say so once and continue the task without memory.
 
 ## If a command is denied
 
@@ -46,14 +53,19 @@ Derive the folder id deterministically before any read or write; never invent on
 ```bash
 url=$(git remote get-url origin 2>/dev/null)
 if [ -n "$url" ]; then
-  id=$(printf '%s' "$url" | sed -E 's#^[a-zA-Z]+://##; s#^git@##; s#\.git$##; s#:#/#' | tr '[:upper:]' '[:lower:]')
+  # drop scheme, user name or token, port, trailing slash and .git
+  id=$(printf '%s' "$url" | sed -E \
+      -e 's#^[a-zA-Z0-9+.-]+://([^/]*@)?([^/:]+)(:[0-9]+)?/#\2/#' -e 't done' \
+      -e 's#^[^/@]*@##' -e 's#:/*#/#' \
+      -e ':done' -e 's#/+$##' -e 's#\.git$##' | tr '[:upper:]' '[:lower:]')
 else
-  id=$(printf 'local/%s-%s' "$(basename "$PWD")" "$(printf %s "$PWD" | shasum -a 256 | cut -c1-10)")
+  root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+  id=$(printf 'local/%s-%s' "$(basename "$root")" "$(printf %s "$root" | shasum -a 256 | cut -c1-10)")
 fi
 echo "$id"
 ```
 
-The git form must be `host/owner/repo` where host contains a dot. If the derived host has no dot, contains `..`, or the id would escape the `projects/` folder, stop and ask the user instead of guessing.
+The git form must be `host/owner/repo` where host contains a dot. If the derived host has no dot or contains `@`, the id contains `..`, or it would escape the `projects/` folder, stop and ask the user instead of guessing.
 
 Test vectors:
 
@@ -61,48 +73,52 @@ Test vectors:
 |---|---|
 | `git@github.com:example-user/demo-app.git` | `github.com/example-user/demo-app` |
 | `https://git.example.com/team-name/sample-service.git` | `git.example.com/team-name/sample-service` |
-| no remote, cwd `/x/SampleApp` | `local/SampleApp-f38bb1ebee` |
+| `https://<user>:<token>@git.example.com/team-name/sample-service.git` | `git.example.com/team-name/sample-service` |
+| `ssh://git@git.example.com:2222/team-name/sample-service.git` | `git.example.com/team-name/sample-service` |
+| `https://user@github.com/example-user/demo-app/` | `github.com/example-user/demo-app` |
+| `git@github.com:1234/repo.git` | `github.com/1234/repo` |
+| no remote, repository root (or cwd) `/x/SampleApp` | `local/SampleApp-f38bb1ebee` |
 
 ## Retrieval
 
 At task start, load bounded context — only `global/` and the current project folder, never `inbox/`, `archive/`, or the rest of the Vault:
 
 ```bash
-obsidian search query="[autoload:true]" path="<memory>/global" limit=20 format=json
-obsidian search query="[autoload:true]" path="<memory>/projects/<id>" limit=20 format=json
-obsidian read path="<memory>/<note>.md"
+obsidian vault="<vault>" search query="[autoload:true]" path="<memory>/global" limit=20 format=json
+obsidian vault="<vault>" search query="[autoload:true]" path="<memory>/projects/<id>" limit=20 format=json
+obsidian vault="<vault>" read path="<memory>/<note>.md"
 ```
 
 Search results are JSON path lists; read the notes that matter. Keep total bootstrap context under roughly 2,000 tokens; use snippets instead of whole files when possible:
 
 ```bash
-obsidian search:context query="<terms>" path="<memory>/projects/<id>" limit=5
+obsidian vault="<vault>" search:context query="<terms>" path="<memory>/projects/<id>" limit=5
 ```
 
 The human-facing index:
 
 ```bash
-obsidian base:query path="<memory>/Memory.base" view=Active format=json
+obsidian vault="<vault>" base:query path="<memory>/Memory.base" view=Active format=json
 ```
 
-Read properties when needed: `obsidian properties path="<memory>/<note>.md"`. Success is judged by output text; the CLI exits 0 even on errors (see Pitfalls).
+Read properties when needed: `obsidian vault="<vault>" properties path="<memory>/<note>.md"`. Success is judged by output text; the CLI exits 0 even on errors (see Pitfalls).
 
 ## Writing notes
 
 Update an existing note — always re-read first, edit from the latest content, then replace and verify:
 
 ```bash
-obsidian read path="<memory>/projects/<id>/<note>.md"
-obsidian create path="<memory>/projects/<id>/<note>.md" content='<full new content>' overwrite
-obsidian read path="<memory>/projects/<id>/<note>.md"
+obsidian vault="<vault>" read path="<memory>/projects/<id>/<note>.md"
+obsidian vault="<vault>" create path="<memory>/projects/<id>/<note>.md" content='<full new content>' overwrite
+obsidian vault="<vault>" read path="<memory>/projects/<id>/<note>.md"
 ```
 
 Create a new note — confirm absence first, because bare `create` on an existing path silently writes `name 1.md` instead:
 
 ```bash
-obsidian read path="<memory>/projects/<id>/<note>.md"     # expect: Error: File "..." not found.
-obsidian create path="<memory>/projects/<id>/<note>.md" content='<full content>'
-obsidian read path="<memory>/projects/<id>/<note>.md"      # read-back must match
+obsidian vault="<vault>" read path="<memory>/projects/<id>/<note>.md"     # expect: Error: File "..." not found.
+obsidian vault="<vault>" create path="<memory>/projects/<id>/<note>.md" content='<full content>'
+obsidian vault="<vault>" read path="<memory>/projects/<id>/<note>.md"      # read-back must match
 ```
 
 Quoting: wrap content in single quotes and use real line breaks inside them; escape a literal single quote as `'\''`. `\n` and `\t` inside content become a newline and tab; literal backslash sequences otherwise pass through. The final read-back comparison is mandatory — it catches every quoting or escaping mistake.
@@ -151,6 +167,7 @@ Before claiming completion of non-trivial verified work, and at milestones where
 - **Exit status is 0 even on errors**, and errors print to stdout. Check output text: `Error: File "..." not found.`, `Error: "..." is a folder, not a file.` Never script around exit codes.
 - **Bare `create` on an existing path silently writes `name 1.md`.** Always check absence with `read` first; always pass `overwrite` when updating.
 - **Unknown arguments are not rejected.** `obsidian create --help` creates `Untitled.md`. Copy recipes exactly; never probe a subcommand with `--help`.
+- **`vault=` counts only as the first argument.** After the command name it is silently ignored and another Vault may be used. An unknown name prints `Vault not found.`
 - **Metadata Cache lags briefly after creation.** Confirm writes with `read` or `files`, not immediately with property searches.
 - **`delete` moves files to trash and refuses directories.** Move notes to `archive/` instead of deleting; the user curates in Obsidian.
 - **Content cannot contain a literal `\n` or `\t` two-character sequence** written through `content=`; if a note genuinely needs one (rare: regex or code documentation), say so and let the user add it manually.
@@ -161,9 +178,9 @@ Before claiming completion of non-trivial verified work, and at milestones where
 Run once for a new Vault (parent folders are created automatically):
 
 ```bash
-obsidian create path="<memory>/Home.md" content='<intro text>'
-obsidian create path="<memory>/Memory.base" content='<Base definition from references/memory-format.md>'
-obsidian create path="<memory>/global/README.md" content='- Cross-project preferences, curated by the human.'
+obsidian vault="<vault>" create path="<memory>/Home.md" content='<intro text>'
+obsidian vault="<vault>" create path="<memory>/Memory.base" content='<Base definition from references/memory-format.md, with <memory> replaced>'
+obsidian vault="<vault>" create path="<memory>/global/README.md" content='- Cross-project preferences, curated by the human.'
 ```
 
 Then create `projects/`, `inbox/`, `archive/` by placing their first note. No other initialization exists.
