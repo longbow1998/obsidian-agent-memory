@@ -59,8 +59,6 @@ Freshness is judged, not computed. Before relying on a descriptive note, compare
 - evidence changed materially or no longer exists → treat as stale: do not act on it, refresh it at closeout;
 - a normative note that conflicts with current code is drift: report it, never rewrite the requirement to match code.
 
-Legacy notes written by earlier versions of this skill carry additional Properties (`schema_version`, `managed_by`, `trust`, `state`, and others). Leave them in place; they are refreshed into the current format the next time closeout updates them, and no migration step exists.
-
 ## Closeout
 
 Closeout is a workflow in SKILL.md, not a command. Audit the session's verified outcomes and existing notes, then create, update, merge, or skip notes through the standard write recipes, and report counts. An explicit no-memory outcome is stated in conversation, not stored as a note.

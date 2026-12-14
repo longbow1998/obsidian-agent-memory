@@ -4,8 +4,6 @@
 
 The skill is a set of prompt rules plus official Obsidian CLI command recipes. There is no bundled code, no sandbox, and no enforcement mechanism. Every boundary below is policy that a capable agent is asked to follow, not a wall it cannot cross.
 
-This is an honest downgrade from earlier versions, which enforced the same policy in a Python adapter. The adapter was itself only policy — it never defended against a program already able to execute arbitrary commands as the local user — and for a single-writer installation its machinery (CAS writes, expected hashes, schema validation, secret-pattern scans, bounded-output code, path containment checks, socket diagnostics) cost more than it returned. If any of those guarantees becomes necessary again, reintroduce them deliberately, not by reflex.
-
 ## What actually protects the Vault
 
 - The official Obsidian CLI is the only sanctioned interface; Obsidian's own File Recovery and the trash are the recovery net for mistakes.
@@ -30,4 +28,4 @@ This is an honest downgrade from earlier versions, which enforced the same polic
 
 ## Runtime sandbox interaction
 
-The CLI connects to Obsidian through a local IPC socket. A runtime sandbox may deny that connection; the correct response is one re-run of the same command through the runtime's native approval flow. The skill deliberately contains no diagnosis, retry loops, or socket probes — earlier versions did, and the machinery made recoverable denials unrecoverable by routing agents away from the runtime's own approval path.
+The CLI connects to Obsidian through a local IPC socket. A runtime sandbox may deny that connection; the correct response is one re-run of the same command through the runtime's native approval flow. The skill deliberately contains no diagnosis, retry loops, or socket probes.
