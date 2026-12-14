@@ -28,15 +28,8 @@ Use one Skill checkout and one Vault folder. Do not create per-runtime memory di
 <!-- END agent-memory -->
 ```
 
-Markers allow later updates without overwriting unrelated rules. If an older block references `agent-memory` shell commands, `migrate`, `doctor`, or JSON envelopes, replace it with this one.
+Markers allow later updates without overwriting unrelated rules.
 
 ## No hooks or background capture
 
 Memory operations happen when the agent runs the recipes, visibly. Runtime hooks may invoke the same workflow but must not capture transcripts, write silently, or persist when Obsidian is unavailable.
-
-## Upgrading from the adapter version
-
-1. Delete the dangling `~/.local/bin/agent-memory` symlink if it points at the removed script.
-2. Replace any old managed instruction block with the one above.
-3. Legacy notes keep their old Properties until closeout rewrites them; no migration command exists.
-4. Refresh `Memory.base` and `Home.md` from the current format reference if they still reference the adapter.
