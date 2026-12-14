@@ -21,7 +21,7 @@ Obsidian Agent Memory gives compatible agents one shared, human-readable memory 
 
 ## Requirements
 
-- Obsidian Desktop with the official CLI enabled under **Settings → General → Command line interface** (1.12.7+).
+- Obsidian Desktop with the official CLI enabled under **Settings → General → Command line interface** (installer 1.12.7+). If either is missing, the agent offers to install Obsidian from the official download page; see [references/install.md](skill/agent-memory/references/install.md). Turning the CLI on stays your step.
 - A runtime that can execute shell commands and approve them (sandboxed runtimes need to permit connecting to the CLI's local IPC socket when the user approves).
 - Git, for evidence paths and optional history.
 
