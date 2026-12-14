@@ -16,6 +16,9 @@ FORBIDDEN_TEXT = (
     "-----BEGIN OPENSSH " + "PRIVATE KEY-----",
     "-----BEGIN RSA " + "PRIVATE KEY-----",
 )
+# Private names (vault folders, internal hosts) stay out of the repository:
+# list them one per line in the untracked file below.
+LOCAL_TERMS_FILE = ROOT / ".public-check-terms"
 FORBIDDEN_SUFFIXES = {".sqlite", ".sqlite3", ".db", ".pem", ".key"}
 FORBIDDEN_NAMES = {".env", ".DS_Store"}
 
@@ -30,8 +33,16 @@ def publishable_files() -> list[Path]:
     return [ROOT / line for line in result.stdout.splitlines() if line]
 
 
+def local_terms() -> tuple[str, ...]:
+    if not LOCAL_TERMS_FILE.is_file():
+        return ()
+    lines = LOCAL_TERMS_FILE.read_text(encoding="utf-8").splitlines()
+    return tuple(line.strip() for line in lines if line.strip() and not line.startswith("#"))
+
+
 def main() -> int:
     errors: list[str] = []
+    markers = FORBIDDEN_TEXT + local_terms()
     for path in publishable_files():
         relative = path.relative_to(ROOT)
         if not path.is_file():
@@ -46,9 +57,10 @@ def main() -> int:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
             continue
-        for marker in FORBIDDEN_TEXT:
+        for index, marker in enumerate(markers):
             if marker in text:
-                errors.append(f"private/local marker {marker!r} in {relative}")
+                label = repr(marker) if index < len(FORBIDDEN_TEXT) else "a term from .public-check-terms"
+                errors.append(f"private/local marker {label} in {relative}")
     if errors:
         for error in errors:
             print(f"FAIL: {error}")
