@@ -9,7 +9,7 @@ The skill is a set of prompt rules plus official Obsidian CLI command recipes. T
 - The official Obsidian CLI is the only sanctioned interface; Obsidian's own File Recovery and the trash are the recovery net for mistakes.
 - The human curates `global/`, reviews `inbox/`, and can audit everything in `Memory.base`.
 - Git, if the user tracks the memory folder, provides durable history.
-- The runtime hosting the agent (Codex, pi, or another) applies its own sandbox and approval model; this skill relies on it rather than duplicating it.
+- The runtime hosting the agent applies its own sandbox and approval model; this skill relies on it rather than duplicating it.
 
 ## Policy boundaries the agent must honor
 

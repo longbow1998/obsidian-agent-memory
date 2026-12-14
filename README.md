@@ -4,7 +4,7 @@
 
 Obsidian-native Markdown memory for any compatible AI agent — implemented entirely as prompt rules and official Obsidian CLI command recipes, with zero bundled code.
 
-> Alpha Preview, v0.5.2 (prompt-native redesign, breaking). Core workflows are simple and verified against the real CLI; long-term field evidence is still accumulating before Beta.
+> Alpha Preview, v0.5.3 (prompt-native redesign, breaking). Core workflows are simple and verified against the real CLI; long-term field evidence is still accumulating before Beta.
 
 ## What it does
 
@@ -12,7 +12,7 @@ Obsidian Agent Memory gives compatible agents one shared, human-readable memory 
 
 - **No code** — the skill is SKILL.md rules plus copy-ready official CLI commands; nothing to install beyond the skill itself.
 - **Obsidian-native** — official Search, Properties, Bases, File Recovery, trash, and UI.
-- **Runtime-neutral** — works in any runtime that can run `obsidian` CLI commands: Codex, pi, OpenCode, and others, all sharing the same folder.
+- **Runtime-neutral** — works in any runtime that can run `obsidian` CLI commands, all sharing the same folder.
 - **Evidence-aware** — descriptive notes cite their evidence files; changed evidence means stale memory, judged by the agent at read and closeout time.
 - **Intent-preserving** — normative requirements report implementation drift instead of being rewritten to match code.
 - **Confidence-routed** — verified facts enter project memory; low-confidence and inferred material is quarantined in `inbox/` and never autoloaded.
@@ -30,7 +30,7 @@ There is no direct-filesystem or headless fallback. If the CLI is unavailable, m
 ## Architecture
 
 ```text
-compatible agents (Codex / pi / OpenCode / ...)
+compatible agents
        │
        └── SKILL.md: rules + CLI recipes
                   │
@@ -79,13 +79,13 @@ cp skill/agent-memory/assets/config.example.json \
 }
 ```
 
-First-time setup creates the folder skeleton, `Home.md`, and `Memory.base` with the recipe in SKILL.md.
+First-time setup creates the folder skeleton, `Home.md`, and `Memory.base` with the recipe in [references/setup.md](skill/agent-memory/references/setup.md).
 
 To load memory at every task start and record it at closeout, add the managed block from [references/agent-integration.md](skill/agent-memory/references/agent-integration.md) to your runtime's global instruction file.
 
 ## Sandboxed runtimes
 
-The CLI talks to Obsidian Desktop over a local IPC socket. If a sandboxed runtime denies the connection, re-run the same command through the runtime's native approval flow (Codex shows an approval prompt; enabling `sandbox_workspace_write.network_access` also works). The skill contains no diagnostics or retry machinery by design: recovery belongs to the runtime's approval model, and a denied runtime should never be worked around with direct filesystem writes.
+The CLI talks to Obsidian Desktop over a local IPC socket. If a sandboxed runtime denies the connection, re-run the same command through the runtime's native approval flow. The skill contains no diagnostics or retry machinery by design: recovery belongs to the runtime's approval model, and a denied runtime should never be worked around with direct filesystem writes.
 
 ## Directory model
 
@@ -113,6 +113,7 @@ Full rules and exact commands live in [SKILL.md](skill/agent-memory/SKILL.md); n
 
 ## Known CLI pitfalls (verified against CLI 1.13.7)
 
+- `move` needs the full destination file path and an existing destination folder, and never overwrites.
 - `vault=` works only before the command name; after it, it is silently ignored.
 - Exit status is 0 even on errors; errors print to stdout. Judge success by output text.
 - `create` on an existing path without `overwrite` silently writes `name 1.md`.

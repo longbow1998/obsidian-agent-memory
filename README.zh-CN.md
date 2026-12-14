@@ -4,7 +4,7 @@
 
 面向任意兼容 AI agent 的 Obsidian 原生 Markdown 记忆——完全由提示词规则和官方 Obsidian CLI 命令配方实现，零内置代码。
 
-> Alpha Preview，v0.5.2（提示词原生重构，破坏性变更）。核心工作流简单并已对照真实 CLI 验证；Beta 之前仍需积累长期使用证据。
+> Alpha Preview，v0.5.3（提示词原生重构，破坏性变更）。核心工作流简单并已对照真实 CLI 验证；Beta 之前仍需积累长期使用证据。
 
 ## 它做什么
 
@@ -12,7 +12,7 @@ Obsidian Agent Memory 为兼容的 agent 提供一个共享的、人类可读的
 
 - **零代码** —— 技能就是 SKILL.md 规则加照抄即用的官方 CLI 命令；除技能本身外无需安装任何东西。
 - **Obsidian 原生** —— 官方 Search、Properties、Bases、File Recovery、回收站和 UI。
-- **运行时无关** —— 任何能执行 `obsidian` CLI 命令的运行时都能用：Codex、pi、OpenCode 等共享同一个文件夹。
+- **运行时无关** —— 任何能执行 `obsidian` CLI 命令的运行时都能用，并共享同一个文件夹。
 - **证据感知** —— descriptive 笔记引用其证据文件；证据变更即记忆过时，由 agent 在读取和收尾时判断。
 - **意图保留** —— normative 需求在实现冲突时报告 drift，而不是被改写成与代码一致。
 - **按置信度路由** —— 验证过的事实进入项目记忆；低置信度和推断内容隔离在 `inbox/`，绝不自动加载。
@@ -30,7 +30,7 @@ Obsidian Agent Memory 为兼容的 agent 提供一个共享的、人类可读的
 ## 架构
 
 ```text
-兼容的 agent（Codex / pi / OpenCode / ...）
+兼容的 agent
        │
        └── SKILL.md：规则 + CLI 配方
                   │
@@ -79,13 +79,13 @@ cp skill/agent-memory/assets/config.example.json \
 }
 ```
 
-首次初始化用 SKILL.md 中的配方创建目录骨架、`Home.md` 和 `Memory.base`。
+首次初始化用 [references/setup.md](skill/agent-memory/references/setup.md) 中的配方创建目录骨架、`Home.md` 和 `Memory.base`。
 
 要在每次任务开始时读取记忆、收尾时记录记忆，把 [references/agent-integration.md](skill/agent-memory/references/agent-integration.md) 里的托管指令块加到运行时的全局指令文件中。
 
 ## 沙盒运行时
 
-CLI 通过本地 IPC socket 与 Obsidian Desktop 通信。若沙盒运行时拒绝连接，用该运行时的原生审批机制重跑同一条命令（Codex 会弹出批准框；开启 `sandbox_workspace_write.network_access` 亦可）。技能刻意不含诊断和重试机制：恢复属于运行时的审批模型，被拒绝的运行时绝不应通过直接文件系统写入绕过。
+CLI 通过本地 IPC socket 与 Obsidian Desktop 通信。若沙盒运行时拒绝连接，用该运行时的原生审批机制重跑同一条命令。技能刻意不含诊断和重试机制：恢复属于运行时的审批模型，被拒绝的运行时绝不应通过直接文件系统写入绕过。
 
 ## 目录模型
 
@@ -113,6 +113,7 @@ CLI 通过本地 IPC socket 与 Obsidian Desktop 通信。若沙盒运行时拒�
 
 ## 已知 CLI 坑（对照 CLI 1.13.7 验证）
 
+- `move` 的 `to=` 必须是完整文件路径，目标文件夹必须已存在，且不会覆盖已有文件。
 - `vault=` 只有写在命令名前面才生效，写在后面会被静默忽略。
 - 出错时退出码也是 0，错误打印到 stdout。以输出文本判断成败。
 - 已存在路径上不带 `overwrite` 的 `create` 会静默写出 `name 1.md`。
