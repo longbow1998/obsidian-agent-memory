@@ -49,7 +49,7 @@ Body written for humans first.
 
 There is no schema version, management marker, trust ladder, state machine, or timestamp set. Ordinary human notes may carry any Properties and are never modified by the agent without user approval.
 
-One stable topic per note. No session logs, transcripts, dated entries, or in-file History sections.
+One stable topic per note, under 6,000 bytes so one command can write it whole; split a larger topic. No session logs, transcripts, dated entries, or in-file History sections.
 
 ## Freshness
 
@@ -66,9 +66,9 @@ Closeout is a workflow in SKILL.md, not a command. Audit the session's verified 
 ## Retrieval
 
 ```bash
-obsidian vault="<vault>" search query='[autoload:true]' path="<memory>/global" limit=20 format=json
-obsidian vault="<vault>" search query='[autoload:true]' path="<memory>/projects/<id>" limit=20 format=json
-obsidian vault="<vault>" search:context query="<terms>" path="<memory>/projects/<id>" limit=5
+perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" search query='[autoload:true]' path="<memory>/global" limit=20 format=json
+perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" search query='[autoload:true]' path="<memory>/projects/<id>" limit=20 format=json
+perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" search:context query="<terms>" path="<memory>/projects/<id>" limit=5
 ```
 
 Retrieval covers `global/` and the current project folder only. `inbox/`, `archive/`, and the rest of the Vault are out of scope for automatic loading; the human reviews inbox candidates in Obsidian and promotes them by moving the note and setting `autoload`.

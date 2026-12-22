@@ -5,9 +5,9 @@
 Run once for a new Vault, after the user agrees. Parent folders are created automatically:
 
 ```bash
-obsidian vault="<vault>" create path="<memory>/Home.md" content='<intro text>'
-obsidian vault="<vault>" create path="<memory>/Memory.base" content='<Base definition from references/memory-format.md, with <memory> replaced>'
-obsidian vault="<vault>" create path="<memory>/global/README.md" content='- Cross-project preferences, curated by the human.'
+perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" create path="<memory>/Home.md" content='<intro text>'
+perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" create path="<memory>/Memory.base" content='<Base definition from references/memory-format.md, with <memory> replaced>'
+perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" create path="<memory>/global/README.md" content='- Cross-project preferences, curated by the human.'
 ```
 
 `projects/`, `inbox/` and `archive/` appear when their first note is written. No other initialization exists.
