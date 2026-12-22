@@ -21,11 +21,11 @@ This skill contains no code. The official `obsidian` CLI performs every Vault op
 Read it first. `<vault>` and `<memory>` below mean its `vault` and `memory_folder`. Every command starts like this:
 
 ```bash
-perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" <command> ...
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" <command> ...
 ```
 
 - `vault="<vault>"` comes before the command name, so memory never lands in another Vault.
-- The first part is a 20-second time limit, because the CLI sometimes never returns; see "When a command hits the time limit".
+- The first part is a 20-second time limit, because the CLI sometimes never returns; see "When a command hits the time limit". Where `perl` is missing, use the runtime's own time limit and make sure the process has really ended.
 - Run memory commands one at a time, never in parallel or in the background. Parallel calls get stuck far more often.
 
 ## When the config file is missing (first use)
@@ -35,7 +35,7 @@ perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" <command> ...
 3. **Vault folder:** if `<memory>/Home.md` does not exist, offer the first-time setup in [references/setup.md](references/setup.md).
 4. **Running every time:** a Skill alone may not load at each task. Show the user the managed block in [references/agent-integration.md](references/agent-integration.md) and add it to the runtime's global instruction file only if they agree.
 
-When the config exists, skip these checks and judge the first memory command's output: `command not found` means the CLI is gone (go back to step 1), `Vault not found.` means the configured name is wrong, and a denial is the sandbox (next section).
+When the config exists, skip these checks and judge the first memory command's output: `Can't exec "obsidian"` or `command not found` means the CLI is gone (go back to step 1), `Vault not found.` means the configured name is wrong, and a denial is the sandbox (next section).
 
 ## If a command is denied
 
@@ -43,7 +43,9 @@ The CLI talks to Obsidian over a local IPC socket. A permission-denied failure m
 
 ## When a command hits the time limit
 
-The time limit ends a stuck command with exit status 142; anything it printed before that is kept. This happens with short commands and reads too. What it printed tells you what to do:
+The time limit ends a stuck command with exit status 142; anything it printed before that is kept. This happens with short commands and reads too. Some shells show no message for it, so **missing output means the time limit**: an empty `<tmp>`, or no `Created:`, `Overwrote:` or `Appended to:` line. Never edit or write from an empty `<tmp>`; that would erase the note.
+
+What it printed tells you what to do:
 
 - **It printed its result** (`Created:`, `Overwrote:`, `Appended to:`, the note text): the work is done and only the exit was stuck. Continue with the usual check.
 - **It printed nothing:** Obsidian was busy and may still do the work after the command has ended. Never run a write again straight away. Wait 10 seconds, then read the note:
@@ -94,15 +96,15 @@ The git form must be `host/owner/repo` where host contains a dot. If the derived
 At task start, load bounded context — only `global/` and the current project folder, never `inbox/`, `archive/`, or the rest of the Vault:
 
 ```bash
-perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" search query="[autoload:true]" path="<memory>/global" limit=20 format=json
-perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" search query="[autoload:true]" path="<memory>/projects/<id>" limit=20 format=json
-perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" read path="<memory>/<note>.md"
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" search query="[autoload:true]" path="<memory>/global" limit=20 format=json
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" search query="[autoload:true]" path="<memory>/projects/<id>" limit=20 format=json
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" read path="<memory>/<note>.md"
 ```
 
 Search results are JSON path lists. Read every listed note while the total stays under roughly 2,000 tokens; if they do not fit, read the ones whose names match the task first and use snippets for the rest:
 
 ```bash
-perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" search:context query="<terms>" path="<memory>/projects/<id>" limit=5
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" search:context query="<terms>" path="<memory>/projects/<id>" limit=5
 ```
 
 Then tell the user in one line which notes you loaded, or that this project has none yet.
@@ -110,7 +112,7 @@ Then tell the user in one line which notes you loaded, or that this project has 
 Before relying on a descriptive note, check whether its evidence changed after the note was last written:
 
 ```bash
-perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" file path="<memory>/projects/<id>/<note>.md"   # "modified" is in milliseconds
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" file path="<memory>/projects/<id>/<note>.md"   # "modified" is in milliseconds
 git -C "$(git rev-parse --show-toplevel)" log -1 --format=%ct -- <evidence paths>   # seconds
 git -C "$(git rev-parse --show-toplevel)" status --porcelain -- <evidence paths>
 ```
@@ -120,10 +122,10 @@ If the last commit touching the evidence is newer than the note, the evidence ha
 The human-facing index:
 
 ```bash
-perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" base:query path="<memory>/Memory.base" view=Active format=json
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" base:query path="<memory>/Memory.base" view=Active format=json
 ```
 
-Read properties when needed: `perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" properties path="<memory>/<note>.md"`. Success is judged by output text; the CLI exits 0 even on errors (see Pitfalls).
+Read properties when needed: `perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" properties path="<memory>/<note>.md"`. Success is judged by output text; the CLI exits 0 even on errors (see Pitfalls).
 
 ## Writing notes
 
@@ -134,32 +136,41 @@ Read properties when needed: `perl -e 'alarm 20; exec @ARGV' obsidian vault="<va
 Update an existing note — always re-read first, edit from the latest content, then replace and verify:
 
 ```bash
-perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" read path="<memory>/projects/<id>/<note>.md" > "<tmp>"
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" read path="<memory>/projects/<id>/<note>.md" > "<tmp>"
+test -s "<tmp>" || echo "empty: read again"
 # change only what needs changing in <tmp>, then:
 wc -c < "<tmp>"     # must be under 6000
-perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" create path="<memory>/projects/<id>/<note>.md" content="$(cat "<tmp>")" overwrite
-perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" read path="<memory>/projects/<id>/<note>.md" > "<tmp>.back"
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" create path="<memory>/projects/<id>/<note>.md" content="$(cat "<tmp>")" overwrite
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" read path="<memory>/projects/<id>/<note>.md" > "<tmp>.back"
 diff "<tmp>" "<tmp>.back" && echo identical
 ```
 
 Create a new note — write `<tmp>` first and check its size the same way, then confirm absence, because bare `create` on an existing path silently writes `name 1.md` instead:
 
 ```bash
-perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" read path="<memory>/projects/<id>/<note>.md"     # expect: Error: File "..." not found. Anything else: stop.
-perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" create path="<memory>/projects/<id>/<note>.md" content="$(cat "<tmp>")"
-perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" read path="<memory>/projects/<id>/<note>.md" > "<tmp>.back"
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" read path="<memory>/projects/<id>/<note>.md"     # expect: Error: File "..." not found. Anything else: stop.
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" create path="<memory>/projects/<id>/<note>.md" content="$(cat "<tmp>")"
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" read path="<memory>/projects/<id>/<note>.md" > "<tmp>.back"
 diff "<tmp>" "<tmp>.back" && echo identical
 ```
 
 The final `diff` is mandatory: it catches every quoting, escaping or damaged-character mistake. `\n` and `\t` inside content become a newline and tab; other backslash sequences pass through.
 
-A note that is already over 6,000 bytes: never rewrite all of it to add something. `append` only the new lines (`content="$(cat "<tmp>")"`, same size limit), and split the note by topic the next time its existing text has to change. A note a human wrote is split only with their agreement.
+A note that is already over 6,000 bytes: never rewrite all of it to add something. Put only the new lines in `<tmp>` (same size limit) and append them; `append` adds the line break before them itself:
+
+```bash
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" append path="<memory>/projects/<id>/<note>.md" content="$(cat "<tmp>")"     # expect: Appended to: ...
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" read path="<memory>/projects/<id>/<note>.md" > "<tmp>.back"
+tail -n "$(wc -l < "<tmp>" | tr -d ' ')" "<tmp>.back" | diff "<tmp>" - && echo identical
+```
+
+Split such a note by topic the next time its existing text has to change. A note a human wrote is split only with their agreement.
 
 Move or archive a note — `to=` is the full new file path:
 
 ```bash
-perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" move path="<memory>/projects/<id>/<note>.md" to="<memory>/archive/<id>/<note>.md"
-perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" read path="<memory>/archive/<id>/<note>.md"
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" move path="<memory>/projects/<id>/<note>.md" to="<memory>/archive/<id>/<note>.md"
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" read path="<memory>/archive/<id>/<note>.md"
 ```
 
 If the output starts with `Error: ENOENT`, the destination folder does not exist: create the note at the destination with its full content (this creates the folders), read it back, then `delete` the original, which moves it to the trash. `Error: Destination file already exists!` means a note is already there: choose another name; never overwrite it.

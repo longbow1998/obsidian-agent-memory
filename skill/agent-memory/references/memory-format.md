@@ -66,9 +66,9 @@ Closeout is a workflow in SKILL.md, not a command. Audit the session's verified 
 ## Retrieval
 
 ```bash
-perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" search query='[autoload:true]' path="<memory>/global" limit=20 format=json
-perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" search query='[autoload:true]' path="<memory>/projects/<id>" limit=20 format=json
-perl -e 'alarm 20; exec @ARGV' obsidian vault="<vault>" search:context query="<terms>" path="<memory>/projects/<id>" limit=5
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" search query='[autoload:true]' path="<memory>/global" limit=20 format=json
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" search query='[autoload:true]' path="<memory>/projects/<id>" limit=20 format=json
+perl -we 'alarm 20; exec @ARGV' obsidian vault="<vault>" search:context query="<terms>" path="<memory>/projects/<id>" limit=5
 ```
 
 Retrieval covers `global/` and the current project folder only. `inbox/`, `archive/`, and the rest of the Vault are out of scope for automatic loading; the human reviews inbox candidates in Obsidian and promotes them by moving the note and setting `autoload`.

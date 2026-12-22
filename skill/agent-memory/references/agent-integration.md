@@ -6,7 +6,7 @@ A compatible runtime needs:
 
 1. Discovery of the `agent-memory` Skill.
 2. Shell access to run the official `obsidian` CLI.
-3. Obsidian Desktop with its Command line interface enabled. The CLI talks to the app over a local IPC socket; a sandboxed runtime must be able to run approved commands that connect to it.
+3. Obsidian Desktop with its Command line interface enabled. The CLI talks to the app over a local IPC socket; a sandboxed runtime must be able to run approved commands that connect to it. The recipes start with a time limit, `perl -we 'alarm 20; exec @ARGV' obsidian ...`, so an approval rule that matches only commands starting with `obsidian` has to be extended.
 4. Read access to `~/.config/agent-memory/config.json`.
 5. The managed instruction block below in the runtime's global instruction file.
 
